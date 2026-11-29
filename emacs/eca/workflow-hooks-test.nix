@@ -9,7 +9,7 @@ let
 
   expectedAgents = {
     remediator = {
-      model = "github-copilot/claude-opus-5.5";
+      model = "github-copilot/gemini-4-hydrogen";
       variant = "high";
     };
     architect = {

@@ -2,7 +2,7 @@
 mode: subagent
 description: Apply one bounded remediation batch for evidenced implementation failures
 spawnableBy: lead
-model: github-copilot/claude-opus-5.5
+model: github-copilot/gemini-4-hydrogen
 variant: high
 disabledTools:
   - git
