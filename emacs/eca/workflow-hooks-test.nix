@@ -707,6 +707,8 @@ assert containsAll (builtins.readFile ./skills/github/SKILL.md) [
   "Never add an on-behalf note, a `[!NOTE]` banner"
   "reviews posted by the `watcher` or `version` agent"
   "`APPROVE`, or `REQUEST_CHANGES`"
+  "No thanks, greetings, apologies, praise, or sign-offs"
+  "do not swear or insult"
 ];
 assert !(pkgs.lib.any (tool: pkgs.lib.hasInfix "gh__${tool} = { };" emacsModule) [
   "pr_review"
