@@ -73,11 +73,11 @@ let
       variant = null;
     };
     summary = {
-      model = "github-copilot/gpt-5.4-mini";
+      model = "github-copilot/gemini-4-neon";
       variant = null;
     };
     docs = {
-      model = "github-copilot/gpt-5.4-mini";
+      model = "github-copilot/gemini-4-neon";
       variant = null;
     };
   };
@@ -214,7 +214,7 @@ let
                  ("designer" "github-copilot/gemini-4-hydrogen" "high")
                  ("debug" "github-copilot/gemini-4-hydrogen" "high")
                  ("solo" "github-copilot/gemini-4-hydrogen" nil)
-                 ("docs" "github-copilot/gpt-5.4-mini" nil)
+                 ("docs" "github-copilot/gemini-4-neon" nil)
                  ("version" "github-copilot/gemini-4-hydrogen" "high")))
         (pcase-let ((`(,agent ,model ,variant) expected))
           (with-current-buffer regression-buffer
@@ -239,7 +239,7 @@ let
                   "- refactorer: github-copilot/gemini-4-hydrogen"
                   "- implementor: github-copilot/gpt-5.3-codex"
                   "- explorer, researcher, verifier: github-copilot/gemini-4-neon"
-                  "- summary, docs: github-copilot/gpt-5.4-mini")
+                  "- summary, docs: github-copilot/gemini-4-neon")
                  ("prreview"
                   "- researcher, verifier: github-copilot/gemini-4-neon"
                   "- reviewer: anthropic/claude-opus-5-5"

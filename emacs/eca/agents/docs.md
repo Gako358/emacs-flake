@@ -2,7 +2,7 @@
 mode: subagent
 description: Update user-facing docs, examples, comments, and configuration notes only when requested
 spawnableBy: lead
-model: github-copilot/gpt-5.4-mini
+model: github-copilot/gemini-4-neon
 disabledTools:
   - git
 ---

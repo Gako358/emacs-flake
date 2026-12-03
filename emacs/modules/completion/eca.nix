@@ -115,7 +115,7 @@ When spawning normal agents, explicitly override their configured model and vari
 - refactorer: github-copilot/gemini-4-hydrogen
 - implementor: github-copilot/gpt-5.3-codex
 - explorer, researcher, verifier: github-copilot/gemini-4-neon
-- summary, docs: github-copilot/gpt-5.4-mini
+- summary, docs: github-copilot/gemini-4-neon
 
 Do not substitute another model if one is unavailable.
 
@@ -159,7 +159,7 @@ Task: ")
         ("solo" . "Use the combined model profile for this entire task.
 
 Task: ")
-        ("docs" . "Use the combined model profile with github-copilot/gpt-5.4-mini and no model substitution.
+        ("docs" . "Use the combined model profile with github-copilot/gemini-4-neon and no model substitution.
 
 Task: ")
         ("version" . "Use the combined model profile for this entire task.
@@ -223,7 +223,7 @@ Task: ")))
       (my/eca--new-agent-chat
        agent
        (cond ((equal agent "remediator") "anthropic/claude-opus-5-5")
-             ((equal agent "docs") "github-copilot/gpt-5.4-mini")
+             ((equal agent "docs") "github-copilot/gemini-4-neon")
              (t "github-copilot/gemini-4-hydrogen"))
        (unless (member agent '("solo" "docs")) "high")
        (alist-get agent my/eca-combined-routing-prompts nil nil #'equal)))
