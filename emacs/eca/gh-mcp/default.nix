@@ -20,6 +20,7 @@ let
     from typing import Any
     from urllib.parse import quote
 
+    import anyio
     from mcp.server.lowlevel import Server
     from mcp.server.stdio import stdio_server
     from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
@@ -44,6 +45,8 @@ let
     MAX_WAIT = 900
     DEFAULT_WAIT = 600
     POLL_SECONDS = 30
+    # ECA abandons a tool call after 120s without a response or progress notification.
+    HEARTBEAT = 15.0
     MAX_REVIEW_COMMENTS = 50
     REVIEW_EVENTS = ("COMMENT", "APPROVE", "REQUEST_CHANGES")
     INHERITED_ENV = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN")
@@ -465,12 +468,26 @@ let
                     shutil.rmtree(temp, ignore_errors=True)
 
 
+    async def heartbeat(session, tool):
+        started = time.monotonic()
+        while True:
+            await anyio.sleep(HEARTBEAT)
+            elapsed = int(time.monotonic() - started)
+            await session.report_progress(elapsed, message=f"{tool} running for {elapsed}s")
+
+
     def make_server(app):
         async def list_tools(ctx, params):
             return ListToolsResult(tools=[Tool(name=name, description=SPECS[name][0], input_schema=app.schema(name)) for name in TOOLS])
 
         async def call_tool(ctx, params):
-            result = app.envelope(params.name, status="invalid_arguments", error={"message": "unknown tool"}) if params.name not in TOOLS else await app.execute(params.name, params.arguments or {})
+            if params.name not in TOOLS:
+                result = app.envelope(params.name, status="invalid_arguments", error={"message": "unknown tool"})
+            else:
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(heartbeat, ctx.session, params.name)
+                    result = await app.execute(params.name, params.arguments or {})
+                    tg.cancel_scope.cancel()
             return CallToolResult(content=[TextContent(type="text", text=json.dumps(result, separators=(",", ":")))], is_error=result["status"] != "ok")
 
         return Server("gh-mcp", on_list_tools=list_tools, on_call_tool=call_tool)

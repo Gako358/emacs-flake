@@ -6,6 +6,7 @@ let
     import os
     import re
     import sys
+    import time
 
     GIT_EXEC_PATH = "${git}/libexec/git-core"
 
@@ -23,6 +24,10 @@ let
         target = mapping.get(path)
         if target is None:
             return 1
+        delay_path = os.path.join(os.getcwd(), ".git-mcp-ssh-delay")
+        if os.path.isfile(delay_path):
+            with open(delay_path, encoding="utf-8") as f:
+                time.sleep(float(f.read()))
         os.execv(os.path.join(GIT_EXEC_PATH, action), [action, target])
 
 
@@ -523,6 +528,38 @@ let
                 finally:
                     if mapPath.exists():
                         mapPath.unlink()
+            finally:
+                await self.finish(root, process)
+
+        async def test_long_call_reports_progress(self):
+            root, client, process, clientRpc = await self.launch(with_repo=True)
+            try:
+                await clientRpc.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+                await clientRpc.notification("notifications/initialized")
+                git_bin = os.environ["GIT_MCP_TEST_GIT"]
+                bare = root / "remote.git"
+                self.run_git(git_bin, ["init", "--quiet", "--bare", str(bare)], root, root / "home")
+                mapPath = Path("/tmp/.git-mcp-ssh-map.json")
+                delayPath = Path("/tmp/.git-mcp-ssh-delay")
+                mapPath.write_text(json.dumps({"/acme/demo.git": str(bare)}))
+                delayPath.write_text("17")
+                try:
+                    request_id = await clientRpc.send("tools/call", {"name": "fetch", "arguments": {"root": str(client)}, "_meta": {"progressToken": "tok"}})
+                    progress = []
+                    while True:
+                        message = json.loads(await asyncio.wait_for(process.stdout.readline(), 30))
+                        if message.get("method") == "notifications/progress":
+                            progress.append(message["params"])
+                        elif message.get("id") == request_id:
+                            break
+                    self.assertFalse(message["result"]["isError"])
+                    self.assertGreaterEqual(len(progress), 1)
+                    self.assertTrue(all(p["progressToken"] == "tok" for p in progress))
+                    self.assertGreaterEqual(progress[0]["progress"], 15)
+                    self.assertIn("fetch running", progress[0]["message"])
+                finally:
+                    mapPath.unlink(missing_ok=True)
+                    delayPath.unlink(missing_ok=True)
             finally:
                 await self.finish(root, process)
 

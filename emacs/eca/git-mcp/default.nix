@@ -19,6 +19,7 @@ let
     from pathlib import Path
     from typing import Any
 
+    import anyio
     from mcp.server.lowlevel import Server
     from mcp.server.stdio import stdio_server
     from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
@@ -39,6 +40,8 @@ let
     CLEANUP = 2.0
     MAX_TIMEOUT = 600
     DEFAULT_TIMEOUT = {"fetch": 120, "push": 120}
+    # ECA abandons a tool call after 120s without a response or progress notification.
+    HEARTBEAT = 15.0
 
 
     def parse_remote_url(raw: str):
@@ -405,6 +408,14 @@ let
                 return self.envelope(tool, root, status, result["argv"], result["exitCode"], int((time.monotonic() - started) * 1000), result["stdout"], result["stderr"], None if status == "ok" else {"message": status})
 
 
+    async def heartbeat(session, tool):
+        started = time.monotonic()
+        while True:
+            await anyio.sleep(HEARTBEAT)
+            elapsed = int(time.monotonic() - started)
+            await session.report_progress(elapsed, message=f"{tool} running for {elapsed}s")
+
+
     def make_server(app):
         async def list_tools(ctx, params):
             return ListToolsResult(tools=[Tool(name=t, description="Git fetch and push", input_schema=app.schema(t)) for t in TOOLS])
@@ -413,7 +424,10 @@ let
             if params.name not in TOOLS:
                 result = app.envelope(params.name, status="invalid_arguments", error={"message": "unknown tool"})
             else:
-                result = await app.execute(params.name, params.arguments or {})
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(heartbeat, ctx.session, params.name)
+                    result = await app.execute(params.name, params.arguments or {})
+                    tg.cancel_scope.cancel()
             return CallToolResult(content=[TextContent(type="text", text=json.dumps(result, separators=(",", ":")))], is_error=result["status"] != "ok")
 
         return Server("git-mcp", on_list_tools=list_tools, on_call_tool=call_tool)

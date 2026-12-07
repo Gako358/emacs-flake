@@ -21,7 +21,7 @@ let
         mode = config.get("mode", "json")
         if mode == "wait":
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            time.sleep(120)
+            time.sleep(float(config.get("seconds", 120)))
         elif mode == "nonzero":
             print("failure", file=sys.stderr)
             return 4
@@ -388,6 +388,29 @@ let
                 bad = await self.request(process, "tools/call", {"name": "issue_view", "arguments": {"repo": "other/app", "number": 1}})
                 self.assertTrue(bad["result"]["isError"])
                 self.assertEqual(json.loads(bad["result"]["content"][0]["text"])["status"], "unauthorized_owner")
+            finally:
+                await self.finish(home, process)
+
+        async def test_long_call_reports_progress(self):
+            home, process = await self.launch(os.environ["GH_MCP_TEST_SERVER"])
+            try:
+                await self.initialize(process)
+                (home / ".gh-mcp-test.json").write_text(json.dumps({"mode": "wait", "seconds": 17}))
+                self.ident += 1
+                message = {"jsonrpc": "2.0", "id": self.ident, "method": "tools/call", "params": {"name": "issue_view", "arguments": {"repo": "acme/app", "number": 1, "timeoutSeconds": 30}, "_meta": {"progressToken": "tok"}}}
+                process.stdin.write((json.dumps(message) + "\n").encode())
+                await process.stdin.drain()
+                progress = []
+                while True:
+                    reply = json.loads(await asyncio.wait_for(process.stdout.readline(), 30))
+                    if reply.get("method") == "notifications/progress":
+                        progress.append(reply["params"])
+                    elif reply.get("id") == self.ident:
+                        break
+                self.assertGreaterEqual(len(progress), 1)
+                self.assertTrue(all(p["progressToken"] == "tok" for p in progress))
+                self.assertGreaterEqual(progress[0]["progress"], 15)
+                self.assertIn("issue_view running", progress[0]["message"])
             finally:
                 await self.finish(home, process)
 

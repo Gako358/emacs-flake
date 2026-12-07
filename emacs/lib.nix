@@ -160,18 +160,18 @@ let
     '';
   };
 
-  ecaVersion = "0.157.0";
+  ecaVersion = "0.177.1";
 
   # Only the amd64 release asset is statically linked; the aarch64 one needs
   # patchelf'ing against glibc/zlib.
   ecaAssets = {
     x86_64-linux = {
       file = "eca-native-static-linux-amd64.zip";
-      hash = "sha256-wAjn+g9d3vaIQ6QX7wZ5bCVl668e5nOSVB+i8LXuQFs=";
+      hash = "sha256-5R33OXm7fM7x3hTkY6+2HV0NPkYNFdUR8BA7qEfTJLQ=";
     };
     aarch64-linux = {
       file = "eca-native-linux-aarch64.zip";
-      hash = "sha256-bkOYBP8PQg+guUoi86ZaaQXQXDZ3FvLydVo901+Huas=";
+      hash = "sha256-zFS6e0OUv6JW+KCEyOvvodvUqPNdKxplftiNQgh4KkM=";
     };
   };
 

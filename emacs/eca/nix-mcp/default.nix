@@ -21,6 +21,7 @@ let
     from pathlib import Path
     from typing import Any
 
+    import anyio
     from mcp.server.lowlevel import Server
     from mcp.server.stdio import stdio_server
     from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
@@ -49,6 +50,8 @@ let
     CACERT = "__CACERT__"
     CLEANUP = 2.0
     SLOT_POLL = 0.5
+    # ECA abandons a tool call after 120s without a response or progress notification.
+    HEARTBEAT = 15.0
     MAX_JOBS = 64
     MAX_TIMEOUT = 1800
     EMACS_INIT = "(progn (require (quote package)) (package-initialize) (require (quote merrinx-config)))"
@@ -509,11 +512,25 @@ let
                 lock.release()
 
 
+    async def heartbeat(session, tool):
+        started = time.monotonic()
+        while True:
+            await anyio.sleep(HEARTBEAT)
+            elapsed = int(time.monotonic() - started)
+            await session.report_progress(elapsed, message=f"{tool} running for {elapsed}s")
+
+
     def make_server(app):
         async def list_tools(ctx, params):
             return ListToolsResult(tools=[Tool(name=t, description="Safe Nix operation", input_schema=app.schema(t)) for t in TOOLS])
         async def call_tool(ctx, params):
-            result = app.envelope(params.name, status="invalid_arguments", error={"message": "unknown tool"}) if params.name not in TOOLS else await app.execute(params.name, params.arguments or {})
+            if params.name not in TOOLS:
+                result = app.envelope(params.name, status="invalid_arguments", error={"message": "unknown tool"})
+            else:
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(heartbeat, ctx.session, params.name)
+                    result = await app.execute(params.name, params.arguments or {})
+                    tg.cancel_scope.cancel()
             return CallToolResult(content=[TextContent(type="text", text=json.dumps(result, separators=(",", ":")))], is_error=result["status"] != "ok")
         return Server("nix-mcp", on_list_tools=list_tools, on_call_tool=call_tool)
 

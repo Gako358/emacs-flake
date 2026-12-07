@@ -923,6 +923,27 @@ let
             finally:
                 await self.finish(root, process)
 
+        async def test_long_call_reports_progress(self):
+            root, process, client = await self.launch()
+            try:
+                await client.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
+                await client.notification("notifications/initialized")
+                (root / ".nix-mcp-test.json").write_text(json.dumps({"mode": "wait", "seconds": 17}))
+                request_id = await client.send("tools/call", {"name": "flake_metadata", "arguments": {"root": str(root)}, "_meta": {"progressToken": "tok"}})
+                progress = []
+                while True:
+                    message = json.loads(await asyncio.wait_for(process.stdout.readline(), 30))
+                    if message.get("method") == "notifications/progress":
+                        progress.append(message["params"])
+                    elif message.get("id") == request_id:
+                        break
+                self.assertGreaterEqual(len(progress), 1)
+                self.assertTrue(all(p["progressToken"] == "tok" for p in progress))
+                self.assertGreaterEqual(progress[0]["progress"], 15)
+                self.assertIn("flake_metadata running", progress[0]["message"])
+            finally:
+                await self.finish(root, process)
+
         async def test_active_eof_exits(self):
             root, process, client = await self.launch()
             try:
