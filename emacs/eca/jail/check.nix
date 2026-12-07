@@ -230,6 +230,9 @@ let
 
               check(f, "agents-readonly", lambda: (write_fails("/home/alice/.config/eca/AGENTS.md"), ""))
               check(f, "config-readonly", lambda: (write_fails("/home/alice/.config/eca/config.json"), ""))
+              check(f, "db-transit-outer", lambda: (open("/home/alice/.cache/eca/db.transit.json").read() == "{}", ""))
+              check(f, "db-transit-readonly-outer", lambda: (write_fails("/home/alice/.cache/eca/db.transit.json"), ""))
+              check(f, "db-transit-absent-inner", lambda: (shell("test ! -e /home/alice/.cache/eca/db.transit.json").returncode == 0, ""))
 
               def no_nix_server():
                   cfg = json.loads(open("/run/eca-jail/eca-config.json").read())
@@ -569,6 +572,9 @@ let
     "config-matches-runtime"
     "agents-readonly"
     "config-readonly"
+    "db-transit-outer"
+    "db-transit-readonly-outer"
+    "db-transit-absent-inner"
     "no-nix-server-but-bus-and-git"
     "git-config-readonly-outer"
     "standards-writable-outer"
@@ -655,9 +661,10 @@ testers.runNixOSTest {
             "git worktree add -q ../worktree -b feature; "
             "echo standards > ~/std/SKILL.md; "
             "echo secret > ~/secret; "
-            "mkdir -p ~/.config/eca; "
+            "mkdir -p ~/.config/eca ~/.cache/eca; "
             "printf '## HOST-AGENTS\\n\\nhost agents text\\n' > ~/.config/eca/AGENTS.md; "
-            "printf '{\"host\": true}\\n' > ~/.config/eca/config.json"
+            "printf '{\"host\": true}\\n' > ~/.config/eca/config.json; "
+            "printf '{}' > ~/.cache/eca/db.transit.json"
         )
     )
 

@@ -517,8 +517,12 @@ let
       : > "$NIXJAILARGS"
       : > "$GITJAILARGS"
 
+      hostcache=$(printenv XDG_CACHE_HOME || true)
+      [ -n "$hostcache" ] || hostcache=$H/.cache
+
       emit_base_etc "$OUTERARGS"
       emit "$OUTERARGS" --bind "$S/eca-home" "$H"
+      emit "$OUTERARGS" --ro-bind-try "$hostcache/eca/db.transit.json" "$H/.cache/eca/db.transit.json"
       eca_config_dir=$H/.config/eca
       emit "$OUTERARGS" --tmpfs "$eca_config_dir"
       (
@@ -610,8 +614,6 @@ let
       DEVPROFILE=$S/devenv-profile
       DUMPFILE=$RT/devenv-dump
       : > "$DUMPFILE"
-      hostcache=$(printenv XDG_CACHE_HOME || true)
-      [ -n "$hostcache" ] || hostcache=$H/.cache
       hostssl=$(printenv NIX_SSL_CERT_FILE || true)
 
       step8ok=1
