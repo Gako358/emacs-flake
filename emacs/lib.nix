@@ -227,12 +227,9 @@ let
       spaceline # A mode-line teeming package
       nerd-icons # Nerd icons for Emacs
       nerd-icons-completion # Nerd icons for completion
-      nerd-icons-corfu # Nerd icons for corfu
       powerline # A utility library for creating a custom mode-line
 
       # Completion
-      cape # Completion At Point Extensions.
-      corfu # Completion Overlay Region Function.
       copilot-chat # Github copilot-chat extension.
       eca # Editor Code Assistant, AI-powered agentic
       embark # Context-sensitive actions.

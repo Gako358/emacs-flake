@@ -3,11 +3,11 @@
     "bivrost": {
       "flake": false,
       "locked": {
-        "lastModified": 1782282169,
-        "narHash": "sha256-Si/RWzlNfLUaMjWxYA7mEaf0f2OggOkvM32VMXYlkVs=",
+        "lastModified": 1796676136,
+        "narHash": "sha256-NKCqCta+gVfLgGzaQxmbAlcxV6I7Z/XOvL3PnyvfDBY=",
         "owner": "gako358",
         "repo": "bivrost",
-        "rev": "76fee52626db272b7bf1e92b29147e492609bd1d",
+        "rev": "0ae31c27044c2ef7bbd11b07e3dd2c70a17bc327",
         "type": "github"
       },
       "original": {

@@ -15,11 +15,5 @@ _:
     :hook (marginalia-mode . nerd-icons-completion-marginalia-setup)
     :config
     (nerd-icons-completion-mode 1))
-
-  (use-package nerd-icons-corfu
-    :ensure t
-    :after corfu
-    :config
-    (add-to-list 'corfu-margin-formatters #'nerd-icons-corfu-formatter))
   '';
 }
