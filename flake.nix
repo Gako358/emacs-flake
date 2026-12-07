@@ -39,13 +39,7 @@
       perSystem =
         { system, ... }:
         let
-          # `vue-language-server` / `tailwindcss-language-server` transitively
-          # pull in pnpm, currently flagged insecure in nixpkgs (CVE fix not yet
-          # released). Allow only pnpm through until the bump lands upstream.
-          pkgs = import inputs.nixpkgs {
-            inherit system;
-            config.allowInsecurePredicate = pkg: builtins.elem (inputs.nixpkgs.lib.getName pkg) [ "pnpm" ];
-          };
+          pkgs = import inputs.nixpkgs { inherit system; };
 
           emacsLib = import ./emacs/lib.nix {
             inherit pkgs;
@@ -117,10 +111,6 @@
           dockerMcpVmCheck = pkgs.callPackage ./emacs/eca/docker-mcp/vm-check.nix {
             docker-mcp = dockerMcp;
           };
-          metalsGateTest = import ./emacs/tests/metals-gate-test.nix {
-            inherit pkgs;
-            emacs = emacsLib.emacsWithConfig;
-          };
         in
         {
           packages = {
@@ -175,7 +165,6 @@
             hm-module = hmModuleTest;
             docker-mcp = dockerMcpCheck;
             docker-mcp-vm = dockerMcpVmCheck;
-            metals-gate = metalsGateTest;
           };
         };
     };

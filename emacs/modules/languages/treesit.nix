@@ -20,7 +20,6 @@ _:
       (unless (assoc "\\.mjs\\'" auto-mode-alist)
         (add-to-list 'auto-mode-alist '("\\.mjs\\'" . js-ts-mode)))
       (dolist (m '((haskell-mode . haskell-ts-mode)
-                   (kotlin-mode . kotlin-ts-mode)
                    (scala-mode . scala-ts-mode)))
         (add-to-list 'major-mode-remap-alist m)))
   '';

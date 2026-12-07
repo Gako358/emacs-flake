@@ -39,12 +39,54 @@ let
         "eslint": ["exec", "--no", "--", "eslint", ".", "--no-cache"],
         "prettier": ["exec", "--no", "--", "prettier", "--check", "."],
         "vite-build": ["exec", "--no", "--", "vite", "build"],
+        "tsc": ["exec", "--no", "--", "tsc", "--noEmit"],
+        "script": ["run"],
+    }
+    NPM_SCRIPT = re.compile(r"^[A-Za-z0-9_-]+(:[A-Za-z0-9_-]+)*$")
+    # A script runs when one of its `:`-separated segments names a check and none names
+    # an interactive, long-running or file-rewriting variant.
+    NPM_SCRIPT_KINDS = frozenset({"test", "lint", "typecheck", "type-check", "build", "check"})
+    NPM_SCRIPT_BLOCKED = frozenset({"watch", "ui", "headed", "dev", "fix", "serve", "preview", "start", "debug"})
+    # --locked keeps cargo and uv from rewriting their lockfiles.
+    CARGO_COMMANDS = {
+        "build": ["build", "--locked"],
+        "test": ["test", "--locked"],
+        "clippy": ["clippy", "--locked", "--all-targets"],
+        "fmt-check": ["fmt", "--check"],
+    }
+    CARGO_FILTER = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_:]*$")
+    MAVEN_GOALS = ("compile", "test", "verify")
+    MAVEN_TEST = re.compile(r"^[A-Za-z0-9_*][A-Za-z0-9_.*#$]*$")
+    SQL_COMMANDS = {
+        "sqlfluff-lint": ["sqlfluff", "lint", "--nocolor"],
+        "pg-prove": ["pg_prove", "--nocolor", "--recurse", "--ext", ".sql"],
+    }
+    SQL_DIALECT = re.compile(r"^[a-z][a-z0-9_]*$")
+    PYTHON_COMMANDS = {
+        "pytest": ["uv", "run", "--locked", "pytest"],
+        "ruff-check": ["uv", "run", "--locked", "ruff", "check"],
+        "ruff-format-check": ["uv", "run", "--locked", "ruff", "format", "--check"],
+        "mypy": ["uv", "run", "--locked", "mypy"],
+    }
+    PYTEST_MARKER = re.compile(r"^[A-Za-z_][A-Za-z0-9_ ()]*$")
+    MAKE_TARGETS = ("check", "lint", "test", "typecheck", "format-check", "compile", "test-compile", "build", "frontend-check", "backend-lint", "e2e", "test-e2e")
+    ELISP_FILE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*\.el$")
+    GRADLE_COMMANDS = ("build", "test", "check")
+    PROJECT_TOOLS = frozenset({"cargo", "maven", "sql", "python", "make", "gradle", "emacs"})
+    PROJECT_MARKERS = {
+        "npm": ("package.json",),
+        "cargo": ("Cargo.toml",),
+        "maven": ("pom.xml",),
+        "python": ("pyproject.toml",),
+        "make": ("Makefile", "makefile", "GNUmakefile"),
+        "gradle": ("settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"),
     }
     CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
     SLICE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\.slice$")
     STORE_PATH = re.compile(r"^/nix/store/[^/]+/.+")
-    TOOLS = ("flake_metadata", "flake_show", "flake_check", "eval", "build", "develop", "run", "sbt", "cabal", "npm")
-    HEAVY = frozenset({"flake_check", "build", "develop", "run", "sbt", "cabal", "npm"})
+    TOOLS = ("flake_metadata", "flake_show", "flake_check", "eval", "build", "develop", "run", "sbt", "cabal", "npm", "cargo", "maven", "sql", "python", "make", "gradle", "emacs")
+    HEAVY = frozenset({"flake_check", "build", "develop", "run", "sbt", "cabal", "npm", "cargo", "maven", "sql", "python", "make", "gradle", "emacs"})
+    DEV_SHELL_TOOLS = frozenset({"build", "develop", "sbt", "cabal", "npm", "cargo", "maven", "sql", "python", "make", "gradle", "emacs"})
     LIMIT = 65536
     DEVENV_LIMIT = 32 * 1024 * 1024
     CACERT = "__CACERT__"
@@ -144,7 +186,7 @@ let
             if tool == "build":
                 props["attributes"] = {"type": "array", "items": {"type": "string", "pattern": ATTR.pattern, "maxLength": 512}, "minItems": 1, "maxItems": 16, "uniqueItems": True}
                 required = ["attributes"]
-            if tool in {"build", "develop", "sbt", "cabal", "npm"}:
+            if tool in DEV_SHELL_TOOLS:
                 props["devShell"] = {"type": "string", "pattern": ATTR.pattern, "maxLength": 512}
             if tool == "run":
                 props["app"] = {"type": "string", "enum": ["test"]}
@@ -162,7 +204,39 @@ let
                 props["projectDir"] = {"type": "string", "pattern": RELATIVE_DIR.pattern, "maxLength": 512}
                 props["command"] = {"type": "string", "enum": list(NPM_COMMANDS)}
                 props["files"] = {"type": "array", "items": {"type": "string", "pattern": NPM_FILE.pattern, "maxLength": 512}, "minItems": 1, "maxItems": 16, "uniqueItems": True}
+                props["script"] = {"type": "string", "pattern": NPM_SCRIPT.pattern, "maxLength": 128}
                 required = ["command"]
+            if tool in PROJECT_TOOLS:
+                props["projectDir"] = {"type": "string", "pattern": RELATIVE_DIR.pattern, "maxLength": 512}
+                required = ["command"]
+            if tool == "cargo":
+                props["command"] = {"type": "string", "enum": list(CARGO_COMMANDS)}
+                props["filter"] = {"type": "string", "pattern": CARGO_FILTER.pattern, "maxLength": 256}
+            if tool == "maven":
+                props["command"] = {"type": "string", "enum": list(MAVEN_GOALS)}
+                props["tests"] = {"type": "array", "items": {"type": "string", "pattern": MAVEN_TEST.pattern, "maxLength": 512}, "minItems": 1, "maxItems": 16, "uniqueItems": True}
+            if tool == "sql":
+                props["command"] = {"type": "string", "enum": list(SQL_COMMANDS)}
+                props["paths"] = {"type": "array", "items": {"type": "string", "pattern": NPM_FILE.pattern, "maxLength": 512}, "minItems": 1, "maxItems": 16, "uniqueItems": True}
+                props["dialect"] = {"type": "string", "pattern": SQL_DIALECT.pattern, "maxLength": 64}
+            if tool == "python":
+                props["command"] = {"type": "string", "enum": list(PYTHON_COMMANDS)}
+                props["paths"] = {"type": "array", "items": {"type": "string", "pattern": NPM_FILE.pattern, "maxLength": 512}, "minItems": 1, "maxItems": 16, "uniqueItems": True}
+                props["marker"] = {"type": "string", "pattern": PYTEST_MARKER.pattern, "maxLength": 256}
+            if tool == "make":
+                props["targets"] = {"type": "array", "items": {"type": "string", "enum": list(MAKE_TARGETS)}, "minItems": 1, "maxItems": 8, "uniqueItems": True}
+                required = ["targets"]
+            if tool == "emacs":
+                step = {"type": "object", "oneOf": [
+                    {"properties": {"load": {"type": "string", "pattern": ELISP_FILE.pattern, "maxLength": 512}}, "required": ["load"], "additionalProperties": False},
+                    {"properties": {"eval": {"type": "string", "minLength": 1, "maxLength": 8192}}, "required": ["eval"], "additionalProperties": False},
+                ]}
+                props["steps"] = {"type": "array", "items": step, "minItems": 1, "maxItems": 32}
+                props["ert"] = {"type": "boolean"}
+                required = ["steps"]
+            if tool == "gradle":
+                props["command"] = {"type": "string", "enum": list(GRADLE_COMMANDS)}
+                props["tests"] = {"type": "array", "items": {"type": "string", "pattern": MAVEN_TEST.pattern, "maxLength": 512}, "minItems": 1, "maxItems": 16, "uniqueItems": True}
             return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
 
         def envelope(self, tool, root=None, attrs=(), status="ok", argv=(), exit_code=None, duration=0, out=None, err=None, parsed=False, data=None, error=None):
@@ -220,7 +294,7 @@ let
         def validate(self, tool, args):
             if not isinstance(args, dict):
                 return None, (), "invalid_arguments"
-            allowed = {"root", "timeoutSeconds"} | ({"attribute"} if tool == "eval" else set()) | ({"attributes"} if tool == "build" else set()) | ({"devShell"} if tool in {"build", "develop", "sbt", "cabal", "npm"} else set()) | ({"app", "emacsArguments"} if tool == "run" else set()) | ({"tasks"} if tool == "sbt" else set()) | ({"projectDir", "command", "targets"} if tool == "cabal" else set()) | ({"projectDir", "command", "files"} if tool == "npm" else set())
+            allowed = {"root", "timeoutSeconds"} | ({"attribute"} if tool == "eval" else set()) | ({"attributes"} if tool == "build" else set()) | ({"devShell"} if tool in DEV_SHELL_TOOLS else set()) | ({"app", "emacsArguments"} if tool == "run" else set()) | ({"tasks"} if tool == "sbt" else set()) | ({"projectDir", "command", "targets"} if tool == "cabal" else set()) | ({"projectDir", "command", "files", "script"} if tool == "npm" else set()) | ({"projectDir", "command", "filter"} if tool == "cargo" else set()) | ({"projectDir", "command", "tests"} if tool in {"maven", "gradle"} else set()) | ({"projectDir", "command", "paths", "dialect"} if tool == "sql" else set()) | ({"projectDir", "command", "paths", "marker"} if tool == "python" else set()) | ({"projectDir", "targets"} if tool == "make" else set()) | ({"projectDir", "steps", "ert"} if tool == "emacs" else set())
             if set(args) - allowed:
                 return None, (), "invalid_arguments"
             if "root" in args and args["root"] is None:
@@ -264,21 +338,133 @@ let
                     return None, (), "invalid_arguments"
                 if "files" in args and (args["command"] != "vitest" or not isinstance(attrs, list) or not 1 <= len(attrs) <= 16 or any(not isinstance(f, str) or not NPM_FILE.fullmatch(f) or len(f) > 512 for f in attrs) or len(set(attrs)) != len(attrs)):
                     return None, (), "invalid_arguments"
-            if tool in {"cabal", "npm"}:
+                if (args["command"] == "script") != ("script" in args):
+                    return None, (), "invalid_arguments"
+                if "script" in args:
+                    script = args["script"]
+                    if not isinstance(script, str) or len(script) > 128 or not NPM_SCRIPT.fullmatch(script):
+                        return None, (), "invalid_arguments"
+                    segments = set(script.split(":"))
+                    if not segments & NPM_SCRIPT_KINDS or segments & NPM_SCRIPT_BLOCKED:
+                        return None, (), "invalid_arguments"
+                    attrs = [script]
+            if tool == "cargo":
+                attrs = [args["filter"]] if "filter" in args else []
+                if not isinstance(args.get("command"), str) or args["command"] not in CARGO_COMMANDS:
+                    return None, (), "invalid_arguments"
+                if "filter" in args and (args["command"] != "test" or not isinstance(args["filter"], str) or not CARGO_FILTER.fullmatch(args["filter"]) or len(args["filter"]) > 256):
+                    return None, (), "invalid_arguments"
+            if tool == "maven":
+                attrs = args.get("tests", [])
+                if not isinstance(args.get("command"), str) or args["command"] not in MAVEN_GOALS:
+                    return None, (), "invalid_arguments"
+                if "tests" in args and (args["command"] == "compile" or not isinstance(attrs, list) or not 1 <= len(attrs) <= 16 or any(not isinstance(t, str) or not MAVEN_TEST.fullmatch(t) or len(t) > 512 for t in attrs) or len(set(attrs)) != len(attrs)):
+                    return None, (), "invalid_arguments"
+            if tool == "sql":
+                attrs = args.get("paths", [])
+                if not isinstance(args.get("command"), str) or args["command"] not in SQL_COMMANDS:
+                    return None, (), "invalid_arguments"
+                if "paths" in args and (not isinstance(attrs, list) or not 1 <= len(attrs) <= 16 or any(not isinstance(p, str) or not NPM_FILE.fullmatch(p) or len(p) > 512 for p in attrs) or len(set(attrs)) != len(attrs)):
+                    return None, (), "invalid_arguments"
+                if args["command"] == "pg-prove" and "paths" not in args:
+                    return None, (), "invalid_arguments"
+                if "dialect" in args and (args["command"] != "sqlfluff-lint" or not isinstance(args["dialect"], str) or not SQL_DIALECT.fullmatch(args["dialect"]) or len(args["dialect"]) > 64):
+                    return None, (), "invalid_arguments"
+            if tool == "python":
+                attrs = args.get("paths", [])
+                if not isinstance(args.get("command"), str) or args["command"] not in PYTHON_COMMANDS:
+                    return None, (), "invalid_arguments"
+                if "paths" in args and (not isinstance(attrs, list) or not 1 <= len(attrs) <= 16 or any(not isinstance(p, str) or not NPM_FILE.fullmatch(p) or len(p) > 512 for p in attrs) or len(set(attrs)) != len(attrs)):
+                    return None, (), "invalid_arguments"
+                if "marker" in args and (args["command"] != "pytest" or not isinstance(args["marker"], str) or not PYTEST_MARKER.fullmatch(args["marker"]) or len(args["marker"]) > 256):
+                    return None, (), "invalid_arguments"
+            if tool == "make":
+                attrs = args.get("targets", [])
+                if not isinstance(attrs, list) or not 1 <= len(attrs) <= 8 or any(not isinstance(t, str) or t not in MAKE_TARGETS for t in attrs) or len(set(attrs)) != len(attrs):
+                    return None, (), "invalid_arguments"
+            if tool == "emacs":
+                steps = args.get("steps")
+                if not isinstance(steps, list) or not 1 <= len(steps) <= 32:
+                    return None, (), "invalid_arguments"
+                for step in steps:
+                    if not isinstance(step, dict) or len(step) != 1:
+                        return None, (), "invalid_arguments"
+                    kind, value = next(iter(step.items()))
+                    if kind == "load":
+                        if not isinstance(value, str) or len(value) > 512 or not ELISP_FILE.fullmatch(value):
+                            return None, (), "invalid_arguments"
+                    elif kind == "eval":
+                        if not isinstance(value, str) or not 1 <= len(value) <= 8192 or CONTROL.search(value):
+                            return None, (), "invalid_arguments"
+                    else:
+                        return None, (), "invalid_arguments"
+                if "ert" in args and not isinstance(args["ert"], bool):
+                    return None, (), "invalid_arguments"
+                attrs = [step["load"] for step in steps if "load" in step]
+            if tool == "gradle":
+                attrs = args.get("tests", [])
+                if not isinstance(args.get("command"), str) or args["command"] not in GRADLE_COMMANDS:
+                    return None, (), "invalid_arguments"
+                if "tests" in args and (args["command"] != "test" or not isinstance(attrs, list) or not 1 <= len(attrs) <= 16 or any(not isinstance(t, str) or not MAVEN_TEST.fullmatch(t) or len(t) > 512 for t in attrs) or len(set(attrs)) != len(attrs)):
+                    return None, (), "invalid_arguments"
+            if tool in {"cabal", "npm"} | PROJECT_TOOLS:
                 project = args.get("projectDir")
                 if project is not None and (not isinstance(project, str) or not RELATIVE_DIR.fullmatch(project) or len(project) > 512):
                     return None, (), "invalid_arguments"
             root, error = self.root(args)
-            if error is None and tool in {"cabal", "npm"} and args.get("projectDir") is not None:
+            if error is None and tool in {"cabal", "npm"} | PROJECT_TOOLS and args.get("projectDir") is not None:
                 try:
                     project = Path(root, args["projectDir"]).resolve(strict=True)
                 except OSError:
                     return root, tuple(attrs), "invalid_arguments"
                 if not str(project).startswith(root + os.sep) or not project.is_dir():
                     return root, tuple(attrs), "invalid_arguments"
-            if error is None and tool == "npm" and not Path(root, args.get("projectDir") or "", "package.json").is_file():
+            if error is None and tool in PROJECT_MARKERS and not any(Path(root, args.get("projectDir") or "", marker).is_file() for marker in PROJECT_MARKERS[tool]):
                 return root, tuple(attrs), "invalid_arguments"
+            if error is None and tool == "npm" and "script" in args:
+                try:
+                    scripts = json.loads(Path(root, args.get("projectDir") or "", "package.json").read_text(encoding="utf-8")).get("scripts")
+                except (OSError, ValueError, AttributeError):
+                    scripts = None
+                if not isinstance(scripts, dict) or args["script"] not in scripts:
+                    return root, tuple(attrs), "invalid_arguments"
+            if error is None and tool == "emacs":
+                for step in args["steps"]:
+                    if "load" not in step:
+                        continue
+                    try:
+                        loaded = Path(root, args.get("projectDir") or "", step["load"]).resolve(strict=True)
+                    except OSError:
+                        return root, tuple(attrs), "invalid_arguments"
+                    if not str(loaded).startswith(root + os.sep) or not loaded.is_file():
+                        return root, tuple(attrs), "invalid_arguments"
             return root, tuple(attrs), error
+
+        @staticmethod
+        def project_command(tool, args, attrs, root):
+            # Dev shell hooks run at the flake root; only the tool moves into the project.
+            chdir = ["env", "--chdir=" + args["projectDir"]] if args.get("projectDir") is not None else []
+            if tool == "cargo":
+                return [*chdir, "cargo", *CARGO_COMMANDS[args["command"]], *attrs]
+            if tool == "maven":
+                tests = ["-Dtest=" + ",".join(attrs), "-Dsurefire.failIfNoSpecifiedTests=false"] if attrs else []
+                return [*chdir, "mvn", "-B", "--no-transfer-progress", args["command"], *tests]
+            if tool == "python":
+                marker = ["-m", args["marker"]] if "marker" in args else []
+                return [*chdir, *PYTHON_COMMANDS[args["command"]], *marker, *attrs]
+            if tool == "make":
+                return [*chdir, "make", *attrs]
+            if tool == "emacs":
+                steps = [arg for step in args["steps"] for arg in (("--load", step["load"]) if "load" in step else ("--eval", step["eval"]))]
+                ert = ["--funcall", "ert-run-tests-batch-and-exit"] if args.get("ert") else []
+                return [*chdir, "emacs", "--batch", "-L", ".", *steps, *ert]
+            if tool == "gradle":
+                gradlew = Path(root, args.get("projectDir") or "", "gradlew").is_file()
+                tests = [arg for test in attrs for arg in ("--tests", test)]
+                # A daemon would outlive the job's process group and its slot.
+                return [*chdir, "./gradlew" if gradlew else "gradle", "--no-daemon", "--console=plain", args["command"], *tests]
+            dialect = ["--dialect", args["dialect"]] if "dialect" in args else []
+            return [*chdir, *SQL_COMMANDS[args["command"]], *dialect, *(attrs or ["."])]
 
         @staticmethod
         async def _drain(stream, limit=LIMIT):
@@ -386,7 +572,7 @@ let
             root, attrs, invalid = self.validate(tool, args)
             if invalid:
                 return self.envelope(tool, root, attrs, invalid, duration=int((time.monotonic() - started) * 1000), error={"message": invalid})
-            timeout = args.get("timeoutSeconds", {"flake_metadata": 30, "flake_show": 60, "flake_check": 600, "eval": 60, "build": 600, "develop": 60, "run": 600, "sbt": 600, "cabal": 600, "npm": 600}[tool])
+            timeout = args.get("timeoutSeconds", {"flake_metadata": 30, "flake_show": 60, "flake_check": 600, "eval": 60, "build": 600, "develop": 60, "run": 600, "sbt": 600, "cabal": 600, "npm": 600, "cargo": 600, "maven": 600, "sql": 600, "python": 600, "make": 600, "gradle": 600, "emacs": 600}[tool])
             lock = self.locks.setdefault(root, asyncio.Lock())
             await lock.acquire()
             temp = None
@@ -414,7 +600,7 @@ let
                 def fail(status, step_argv, code, out, err):
                     return self.envelope(tool, root, attrs, status, step_argv, code, int((time.monotonic() - started) * 1000), out, err, False, None, {"message": status})
 
-                jailed = self.jail is not None and tool in {"build", "develop", "sbt", "cabal", "npm", "run"}
+                jailed = self.jail is not None and tool in DEV_SHELL_TOOLS | {"run"}
                 if jailed:
                     deadline = started + timeout
 
@@ -460,6 +646,7 @@ let
                             project = ["--project-dir=" + args["projectDir"]] if args.get("projectDir") is not None else []
                             details = ["--test-show-details=streaming"] if args["command"] == "test" else []
                             cmd = ["cabal", *project, args["command"], *attrs, *details]
+                        elif tool in PROJECT_TOOLS: cmd = self.project_command(tool, args, attrs, root)
                         else:
                             chdir = ["env", "--chdir=" + args["projectDir"]] if args.get("projectDir") is not None else []
                             cmd = [*chdir, "npm", *NPM_COMMANDS[args["command"]], *attrs]
@@ -485,6 +672,7 @@ let
                         # Shell hooks of the dev shell run at the flake root; only npm moves into the package.
                         chdir = ["env", "--chdir=" + args["projectDir"]] if args.get("projectDir") is not None else []
                         argv = prefix + ["develop"] + locks + [target, "--command", *chdir, "npm", *NPM_COMMANDS[args["command"]], *attrs]
+                    elif tool in PROJECT_TOOLS: argv = prefix + ["develop"] + locks + [target, "--command", *self.project_command(tool, args, attrs, root)]
                     else: argv = prefix + ["develop"] + locks + [target, "--command", "sbtn", *attrs]
                     argv = scoped(argv)
                 timed_out, code, out, err = await self._run(argv, env, root, timeout)
@@ -492,7 +680,7 @@ let
                 if status == "ok" and code != 0: status = "execution_error"
                 elif status == "ok" and (out["truncated"] or err["truncated"]): status = "truncated"
                 elif status == "ok" and (not out["encodingValid"] or not err["encodingValid"]): status = "invalid_output"
-                if status == "ok" and tool in {"flake_check", "develop", "run", "sbt", "cabal", "npm"}:
+                if status == "ok" and tool in {"flake_check", "develop", "run", "sbt", "cabal", "npm"} | PROJECT_TOOLS:
                     data = None; parsed = False
                 else:
                     data = None; parsed = False

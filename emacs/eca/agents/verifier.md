@@ -28,9 +28,23 @@ For Scala changes load the `scala-sbt` skill. The minimum set is `nix__sbt` task
 
 For Haskell changes run `nix__cabal` with `command` `build` and then `test` for the relevant targets, `devShell`, and `projectDir`; never run `cabal` through the shell.
 
-For Java/Maven changes, prefer `./mvnw verify` when present, otherwise `mvn verify`.
+For Java/Maven changes run `nix__maven` with `command` `verify` (or `test` with `tests` for targeted runs), the project's `projectDir`, and `devShell`; never run `mvn` or `./mvnw` through the shell.
 
-For TypeScript/Vue changes in npm projects, run `nix__npm` with the project's `projectDir` and `devShell`: `eslint`, `vue-tsc`, and `vitest` (with `files` for targeted tests), plus `prettier` or `vite-build` when the project configures them. Run its `ci` command first only when `node_modules` is missing. Use shell package scripts only for checks `nix__npm` does not cover, such as custom scripts or pnpm/yarn projects. Otherwise, inspect the project's package manager and defined scripts first. Use the project package manager (`pnpm`, `yarn`, or `npm`) with a defined `typecheck`, `type-check`, or equivalent script that invokes `tsc`/`vue-tsc` as the authoritative typecheck. Also run relevant defined `lint`, `test`, `build`, or `check` scripts for the changed area. Only when no project typecheck script exists, fall back to a project-local `vue-tsc --noEmit` via `npx vue-tsc --noEmit` or equivalent pnpm/yarn executor. Do not install missing packages to run a fallback — report unavailable instead.
+For Rust changes run `nix__cargo` with `command` `fmt-check`, `clippy`, and `test` (with `filter` for targeted runs), the project's `projectDir`, and `devShell`; never run `cargo` through the shell.
+
+For Python (uv) changes run `nix__python` with `command` `ruff-check`, `ruff-format-check`, `mypy` when the project configures it, and `pytest` (with `paths` or `marker` for targeted runs), the project's `projectDir`, and `devShell`; never run `uv`, `pytest`, `ruff`, or `mypy` through the shell.
+
+For Kotlin/Gradle changes run `nix__gradle` with `command` `check` or `test` (with `tests` for targeted runs), the project's `projectDir`, and `devShell`.
+
+When a project's Makefile defines its checks (for example `make check` as the definition of green), also run `nix__make` with those `targets`.
+
+For Emacs Lisp changes run `nix__emacs` with `steps` that load the changed files or their tests and `ert` when tests exist.
+
+For changes to Nix-built Docker images run `nix__build` with the image attributes.
+
+For SQL changes run `nix__sql` with `command` `sqlfluff-lint` on the changed files when the project configures sqlfluff, and `pg-prove` on the pgTAP test paths when the project has them.
+
+For TypeScript/Vue changes in npm projects, run `nix__npm` with the project's `projectDir` and `devShell`: `eslint`, `vue-tsc` (or `tsc` for non-Vue projects), and `vitest` (with `files` for targeted tests), plus `prettier` or `vite-build` when the project configures them, or `script` for the project's own check scripts (`typecheck`, `lint`, `format:check`, `test:run`, `imports:check`, ...); prefer `script` when the project defines the matching check, since the fixed commands may check a different file set. Run its `ci` command first only when `node_modules` is missing. Use shell package scripts only for checks `nix__npm` does not cover, such as other custom scripts or pnpm/yarn projects. Otherwise, inspect the project's package manager and defined scripts first. Use the project package manager (`pnpm`, `yarn`, or `npm`) with a defined `typecheck`, `type-check`, or equivalent script that invokes `tsc`/`vue-tsc` as the authoritative typecheck. Also run relevant defined `lint`, `test`, `build`, or `check` scripts for the changed area. Only when no project typecheck script exists, fall back to a project-local `vue-tsc --noEmit` via `npx vue-tsc --noEmit` or equivalent pnpm/yarn executor. Do not install missing packages to run a fallback — report unavailable instead.
 
 Prefer tools exposed by the project's `flake.nix`/dev shell over host-global commands.
 

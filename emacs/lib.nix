@@ -12,49 +12,6 @@ let
   # Custom / overridden packages
   ##########################################################################
 
-  metalsVersion = "2.0.0-M17";
-  metalsJavaOpts = "-XX:+UseG1GC -XX:+UseStringDeduplication -Xss4m -Xms100m";
-
-  metalsDeps = pkgs.stdenv.mkDerivation {
-    name = "metals-deps-${metalsVersion}";
-    buildCommand = ''
-      export COURSIER_CACHE=$(pwd)
-      ${pkgs.coursier}/bin/cs fetch org.scalameta:metals_2.13:${metalsVersion} > deps
-      mkdir -p $out/share/java
-      cp $(< deps) $out/share/java/
-    '';
-    outputHashMode = "recursive";
-    outputHashAlgo = "sha256";
-    outputHash = "sha256-LGxOm8XX6ZZvPDGiyZAJbGNbwDN/PTuhJGW38JIW1Gg=";
-  };
-
-  metals = pkgs.metals.overrideAttrs (
-    _final: prev: {
-      version = metalsVersion;
-      passthru = prev.passthru // {
-        deps = metalsDeps;
-      };
-      buildInputs = [ metalsDeps ];
-
-      nativeBuildInputs = prev.nativeBuildInputs ++ [ pkgs.unzip ];
-      installPhase = ''
-        mkdir -p $out/bin
-
-        requiredVmOpts=$(unzip -p \
-          ${metalsDeps}/share/java/metals_2.13-${metalsVersion}.jar \
-          META-INF/metals-required-vm-options.txt | tr '\n' ' ')
-
-        makeWrapper ${pkgs.jre}/bin/java $out/bin/metals \
-          --prefix PATH : ${lib.makeBinPath [ pkgs.jre ]} \
-          --set JAVA_HOME ${pkgs.jre.home} \
-          --add-flags "$requiredVmOpts ${metalsJavaOpts} -cp $CLASSPATH scala.meta.metals.Main"
-      '';
-
-      # Upstream's check runs `metals-mcp`, which this pinned build doesn't ship.
-      doInstallCheck = false;
-    }
-  );
-
   # nixpkgs build-grammar.nix regression: __structuredAttrs hides `language`
   # from jq's env lookup, so monorepo grammars build the wrong parser.
   fixGrammarLanguage =
@@ -101,44 +58,6 @@ let
 
     recipe = pkgs.writeText "recipe" ''
       (ben :fetcher git :url "https://codeberg.org/pastor/ben.el.git")
-    '';
-  };
-
-  pg-el-custom = emacsBase.pkgs.melpaBuild {
-    pname = "pg";
-    version = "0.65";
-    commit = "0eed71bf642c40bac7937a6e8602f41917c90505";
-    src = pkgs.fetchFromGitHub {
-      owner = "emarsden";
-      repo = "pg-el";
-      rev = "0eed71bf642c40bac7937a6e8602f41917c90505";
-      hash = "sha256-209BJhz1D8g/pJUsc9E+BjlWQAHbeeiT/FhwuO7ytnI=";
-    };
-    packageRequires = [ emacsBase.pkgs.peg ];
-    recipe = pkgs.writeText "recipe" ''
-      (pg
-       :repo "emarsden/pg-el"
-       :fetcher github
-       :files ("pg.el" "pg-geometry.el" "pg-gis.el" "pg-bm25.el" "pg-lo.el"))
-    '';
-  };
-
-  pgmacs-custom = emacsBase.pkgs.melpaBuild {
-    pname = "pgmacs";
-    version = "0.30";
-    commit = "b27999b6b2676514dae6c879e7a72a2beca58a39";
-    src = pkgs.fetchFromGitHub {
-      owner = "emarsden";
-      repo = "pgmacs";
-      rev = "b27999b6b2676514dae6c879e7a72a2beca58a39";
-      hash = "sha256-cM69R2kz65h8G9hnqDpETD0A/zIbxZ1kK6+gA+V7bhE=";
-    };
-    packageRequires = [ pg-el-custom ];
-    recipe = pkgs.writeText "recipe" ''
-      (pgmacs
-       :repo "emarsden/pgmacs"
-       :fetcher github
-       :files ("*.el"))
     '';
   };
 
@@ -284,24 +203,13 @@ let
   emacsOnlyTools = [
     eca-server
     hunspellWithDicts
-    metals
-    pkgs.astyle
     pkgs.black
-    pkgs.dtach
     pkgs.gh
     pkgs.gh-stack
-    pkgs.kotlin-language-server
-    pkgs.nil
     pkgs.nixfmt
     pkgs.nixfmt-tree
     pkgs.prettier
-    pkgs.python313Packages.python-lsp-server
     pkgs.nodejs
-    pkgs.postgresql_17
-    pkgs.tailwindcss-language-server
-    pkgs.typescript
-    pkgs.typescript-language-server
-    pkgs.vue-language-server
   ];
 
   emacsOnlyPath = lib.makeBinPath emacsOnlyTools;
@@ -341,14 +249,8 @@ let
       evil # Extensible vi layer for Emacs
       evil-collection # A set of keybindings for evil-mode
       evil-leader # A set of keybindings for evil-mode
-      evil-mc # Multiple cursors for evil-mode
       evil-surround # Surround text objects with punctuation
       evil-visualstar # Start a * or # search from the visual selection
-      evil-numbers # Increment and decrement numbers in Emacs
-
-      # Edit
-      apheleia # A universal formatted interface
-      dtrt-indent # Auto-detect buffer indentation offset/tabs
 
       # File tree
       dirvish # Directory viewer for Emacs
@@ -365,7 +267,6 @@ let
       log4e # Logging framework for Emacs
       s # The long lost Emacs string manipulation library
       trust-manager # Convenient per-project trust management
-      wgrep # Writable grep buffer.
 
       # Tree-sitter support - specify only the grammars needed
       (treesit-grammars.with-grammars (
@@ -377,7 +278,6 @@ let
           tree-sitter-haskell
           tree-sitter-java
           tree-sitter-javascript
-          tree-sitter-kotlin
           tree-sitter-lua
           tree-sitter-markdown
           tree-sitter-nix
@@ -393,28 +293,11 @@ let
 
       # Programming language packages.
       haskell-ts-mode-custom # Haskell development environment
-      kotlin-ts-mode # Kotlin development environment
       markdown-mode # Major mode for editing Markdown files
       nix-ts-mode # Major mode for editing Nix files
       scala-ts-mode # Scala development environment
       sql-indent # Indentation for SQL files
-      web-mode # Major mode for editing web templates
       vue-ts-mode # Major mode for editing Vue3 files
-      yaml-pro # Major mode for editing YAML files
-
-      # Database
-      peg # PEG parser library (required by pg.el)
-      pg-el-custom # Pure-elisp PostgreSQL wire-protocol client
-      pgmacs-custom # PostgreSQL browser/editor
-
-      # LSP
-      lsp-mode # LSP client
-      lsp-ui # UI enhancements for lsp-mode
-      lsp-java # Java support (replaces eglot-java)
-      lsp-metals # Scala Metals support
-      lsp-haskell # Haskell LSP support
-      dap-mode # Debug Adapter Protocol client (dap-java now ships with lsp-java; Scala DAP is driven by lsp-metals)
-      eldoc-box # Display function signatures at point
 
       # Mail
       mu4e # Emacs mail client
@@ -425,7 +308,6 @@ let
       consult-gh # Search GitHub via gh CLI through consult
       consult-gh-embark # Embark integration for consult-gh
       consult-gh-forge # Forge integration for consult-gh (issue viewer)
-      consult-lsp # Consult LSP for diagnostics
       dumb-jump # Heuristic jump-to-definition via grep/ripgrep (xref backend)
 
       # Org
@@ -437,7 +319,6 @@ let
       # SSH
 
       # Terminal
-      detached # Detached mode for Emacs
       ghostel # Terminal emulator powered by libghostty-vt (vterm replacement)
       evil-ghostel-custom # Evil integration for ghostel (counterpart to evil-collection-vterm)
       mugge-custom # Attach the always-on mugge chat inside Emacs (ghostel backend)
@@ -607,7 +488,6 @@ let
     epkgs: with epkgs; [
       evil
       evil-leader
-      evil-numbers
       evil-surround
       evil-visualstar
       spaceline

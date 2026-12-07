@@ -166,6 +166,26 @@ let
             (self.p / "tools" / "cli").mkdir(parents=True)
             (self.p / "web").mkdir()
             (self.p / "web" / "package.json").write_text("{}")
+            (self.p / "rust").mkdir()
+            (self.p / "rust" / "Cargo.toml").write_text("")
+            (self.p / "java").mkdir()
+            (self.p / "java" / "pom.xml").write_text("")
+            (self.p / "db").mkdir()
+            (self.p / "py").mkdir()
+            (self.p / "py" / "pyproject.toml").write_text("")
+            (self.p / "kt").mkdir()
+            (self.p / "kt" / "settings.gradle.kts").write_text("")
+            (self.p / "kt" / "gradlew").write_text("")
+            (self.p / "mk").mkdir()
+            (self.p / "mk" / "Makefile").write_text("")
+            (self.p / "el" / "sub").mkdir(parents=True)
+            (self.p / "el" / "foo-test.el").write_text("")
+            (self.p / "el" / "foo-test.txt").write_text("")
+            (self.p / "el" / "sub" / "bar-test.el").write_text("")
+            outside = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, outside)
+            (outside / "secret.el").write_text("")
+            (self.p / "el" / "escape.el").symlink_to(outside / "secret.el")
             source = Path(__file__).with_name("fake_nix.py")
             self.fake = self.p / "fake-nix"
             self.fake.write_text(f"#!{sys.executable}\n" + source.read_text())
@@ -201,6 +221,13 @@ let
                 "sbt": {"devShell": "ci", "tasks": ["scalafixAll", "core/test", "scalafmtAll"]},
                 "cabal": {"devShell": "haskell", "projectDir": "tools/cli", "command": "test", "targets": ["all"]},
                 "npm": {"devShell": "ci", "projectDir": "web", "command": "vitest", "files": ["src/a.test.ts"]},
+                "cargo": {"devShell": "rust", "projectDir": "rust", "command": "test", "filter": "parser::tests"},
+                "maven": {"devShell": "java", "projectDir": "java", "command": "test", "tests": ["FooTest", "BarTest#baz"]},
+                "sql": {"devShell": "ci", "projectDir": "db", "command": "pg-prove", "paths": ["tests"]},
+                "python": {"devShell": "ci", "projectDir": "py", "command": "pytest", "marker": "not integration", "paths": ["tests/unit"]},
+                "make": {"devShell": "ci", "projectDir": "mk", "targets": ["lint", "test"]},
+                "gradle": {"devShell": "ci", "projectDir": "kt", "command": "test", "tests": ["no.example.FooTest", "*BarTest"]},
+                "emacs": {"devShell": "ci", "projectDir": "el", "steps": [{"load": "foo-test.el"}], "ert": True},
             }
             expected = {
                 "flake_metadata": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "flake", "metadata", "--json", "--no-update-lock-file", "--no-write-lock-file", root],
@@ -213,6 +240,13 @@ let
                 "sbt": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "develop", "--no-update-lock-file", "--no-write-lock-file", root + "#ci", "--command", "sbtn", "scalafixAll", "core/test", "scalafmtAll"],
                 "cabal": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "develop", "--no-update-lock-file", "--no-write-lock-file", root + "#haskell", "--command", "cabal", "--project-dir=tools/cli", "test", "all", "--test-show-details=streaming"],
                 "npm": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "develop", "--no-update-lock-file", "--no-write-lock-file", root + "#ci", "--command", "env", "--chdir=web", "npm", "exec", "--no", "--", "vitest", "run", "src/a.test.ts"],
+                "cargo": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "develop", "--no-update-lock-file", "--no-write-lock-file", root + "#rust", "--command", "env", "--chdir=rust", "cargo", "test", "--locked", "parser::tests"],
+                "maven": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "develop", "--no-update-lock-file", "--no-write-lock-file", root + "#java", "--command", "env", "--chdir=java", "mvn", "-B", "--no-transfer-progress", "test", "-Dtest=FooTest,BarTest#baz", "-Dsurefire.failIfNoSpecifiedTests=false"],
+                "sql": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "develop", "--no-update-lock-file", "--no-write-lock-file", root + "#ci", "--command", "env", "--chdir=db", "pg_prove", "--nocolor", "--recurse", "--ext", ".sql", "tests"],
+                "python": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "develop", "--no-update-lock-file", "--no-write-lock-file", root + "#ci", "--command", "env", "--chdir=py", "uv", "run", "--locked", "pytest", "-m", "not integration", "tests/unit"],
+                "make": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "develop", "--no-update-lock-file", "--no-write-lock-file", root + "#ci", "--command", "env", "--chdir=mk", "make", "lint", "test"],
+                "gradle": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "develop", "--no-update-lock-file", "--no-write-lock-file", root + "#ci", "--command", "env", "--chdir=kt", "./gradlew", "--no-daemon", "--console=plain", "test", "--tests", "no.example.FooTest", "--tests", "*BarTest"],
+                "emacs": ["--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true", "develop", "--no-update-lock-file", "--no-write-lock-file", root + "#ci", "--command", "env", "--chdir=el", "emacs", "--batch", "-L", ".", "--load", "foo-test.el", "--funcall", "ert-run-tests-batch-and-exit"],
             }
             for tool, extra in cases.items():
                 result = await self.app.execute(tool, {"root": root, **extra})
@@ -332,6 +366,152 @@ let
             (self.p / "package.json").unlink()
             self.assertEqual((await self.app.execute("npm", {"root": root, "command": "ci"}))["status"], "invalid_arguments")
             self.assertEqual(len(self.records()), accepted)
+
+        async def test_cargo_maven_sql_commands_and_rejections(self):
+            root = str(self.p)
+            (self.p / "Cargo.toml").write_text("")
+            (self.p / "pom.xml").write_text("")
+            for tool, extra, tail in (
+                ("cargo", {"command": "build"}, ["cargo", "build", "--locked"]),
+                ("cargo", {"command": "test"}, ["cargo", "test", "--locked"]),
+                ("cargo", {"command": "clippy"}, ["cargo", "clippy", "--locked", "--all-targets"]),
+                ("cargo", {"command": "fmt-check"}, ["cargo", "fmt", "--check"]),
+                ("maven", {"command": "compile"}, ["mvn", "-B", "--no-transfer-progress", "compile"]),
+                ("maven", {"command": "verify", "tests": ["com.example.*IT"]}, ["mvn", "-B", "--no-transfer-progress", "verify", "-Dtest=com.example.*IT", "-Dsurefire.failIfNoSpecifiedTests=false"]),
+                ("sql", {"command": "sqlfluff-lint"}, ["sqlfluff", "lint", "--nocolor", "."]),
+                ("sql", {"command": "sqlfluff-lint", "dialect": "postgres", "paths": ["db/migrations", "db/views.sql"]}, ["sqlfluff", "lint", "--nocolor", "--dialect", "postgres", "db/migrations", "db/views.sql"]),
+            ):
+                result = await self.app.execute(tool, {"root": root, **extra})
+                self.assertEqual(result["status"], "ok", (tool, extra))
+                self.assertEqual(self.records()[-1]["argv"][-len(tail) - 2:], [root, "--command", *tail])
+            for tool in ("cargo", "maven", "sql"):
+                self.assertEqual(self.app.schema(tool)["required"], ["command"])
+            accepted = len(self.records())
+            for tool, extra in (
+                ("cargo", {}),
+                ("cargo", {"command": "run"}),
+                ("cargo", {"command": "install"}),
+                ("cargo", {"command": "build", "filter": "a"}),
+                ("cargo", {"command": "test", "filter": "--nocapture"}),
+                ("cargo", {"command": "test", "filter": "a b"}),
+                ("cargo", {"command": "test", "filter": ["a"]}),
+                ("cargo", {"command": "test", "args": ["--release"]}),
+                ("cargo", {"command": "test", "projectDir": "web"}),
+                ("cargo", {"command": "test", "projectDir": "../outside"}),
+                ("maven", {"command": "deploy"}),
+                ("maven", {"command": "clean"}),
+                ("maven", {"command": "compile", "tests": ["FooTest"]}),
+                ("maven", {"command": "test", "tests": ["-Dmaven.test.skip=true"]}),
+                ("maven", {"command": "test", "tests": ["A,B"]}),
+                ("maven", {"command": "test", "tests": []}),
+                ("maven", {"command": "test", "tests": ["A", "A"]}),
+                ("maven", {"command": "test", "projectDir": "web"}),
+                ("maven", {"command": "test", "goals": ["deploy"]}),
+                ("sql", {"command": "sqlfluff-fix"}),
+                ("sql", {"command": "pg-prove"}),
+                ("sql", {"command": "pg-prove", "paths": ["../outside"]}),
+                ("sql", {"command": "pg-prove", "paths": ["/tmp/t.sql"]}),
+                ("sql", {"command": "pg-prove", "paths": ["-d"]}),
+                ("sql", {"command": "pg-prove", "paths": ["t"], "dialect": "postgres"}),
+                ("sql", {"command": "sqlfluff-lint", "dialect": "--rules"}),
+                ("sql", {"command": "sqlfluff-lint", "paths": "db"}),
+                ("sql", {"command": "sqlfluff-lint", "projectDir": "db/missing"}),
+            ):
+                result = await self.app.execute(tool, {"root": root, **extra})
+                self.assertEqual(result["status"], "invalid_arguments", (tool, extra))
+            (self.p / "Cargo.toml").unlink()
+            (self.p / "pom.xml").unlink()
+            self.assertEqual((await self.app.execute("cargo", {"root": root, "command": "build"}))["status"], "invalid_arguments")
+            self.assertEqual((await self.app.execute("maven", {"root": root, "command": "test"}))["status"], "invalid_arguments")
+            self.assertEqual(len(self.records()), accepted)
+
+        async def test_python_make_gradle_npm_script_commands_and_rejections(self):
+            root = str(self.p)
+            scripts = ["typecheck", "format:check", "imports:check", "dependencies:check", "test:run", "test:e2e:ci", "lint:fix", "test:watch", "test:e2e:ui", "dependencies:report", "dev", "postinstall"]
+            (self.p / "web" / "package.json").write_text(json.dumps({"scripts": {name: "true" for name in scripts}}))
+            for tool, extra, tail in (
+                ("python", {"projectDir": "py", "command": "ruff-check"}, ["env", "--chdir=py", "uv", "run", "--locked", "ruff", "check"]),
+                ("python", {"projectDir": "py", "command": "ruff-format-check"}, ["env", "--chdir=py", "uv", "run", "--locked", "ruff", "format", "--check"]),
+                ("python", {"projectDir": "py", "command": "mypy", "paths": ["libs", "services"]}, ["env", "--chdir=py", "uv", "run", "--locked", "mypy", "libs", "services"]),
+                ("make", {"projectDir": "mk", "targets": ["check"]}, ["env", "--chdir=mk", "make", "check"]),
+                ("gradle", {"projectDir": "kt", "command": "build"}, ["env", "--chdir=kt", "./gradlew", "--no-daemon", "--console=plain", "build"]),
+                ("npm", {"projectDir": "web", "command": "tsc"}, ["env", "--chdir=web", "npm", "exec", "--no", "--", "tsc", "--noEmit"]),
+                ("npm", {"projectDir": "web", "command": "script", "script": "typecheck"}, ["env", "--chdir=web", "npm", "run", "typecheck"]),
+                ("npm", {"projectDir": "web", "command": "script", "script": "format:check"}, ["env", "--chdir=web", "npm", "run", "format:check"]),
+                ("npm", {"projectDir": "web", "command": "script", "script": "imports:check"}, ["env", "--chdir=web", "npm", "run", "imports:check"]),
+                ("npm", {"projectDir": "web", "command": "script", "script": "dependencies:check"}, ["env", "--chdir=web", "npm", "run", "dependencies:check"]),
+                ("npm", {"projectDir": "web", "command": "script", "script": "test:run"}, ["env", "--chdir=web", "npm", "run", "test:run"]),
+                ("npm", {"projectDir": "web", "command": "script", "script": "test:e2e:ci"}, ["env", "--chdir=web", "npm", "run", "test:e2e:ci"]),
+                ("make", {"projectDir": "mk", "targets": ["e2e"]}, ["env", "--chdir=mk", "make", "e2e"]),
+                ("emacs", {"projectDir": "el", "steps": [{"load": "foo-test.el"}, {"eval": "(message \"%s\" (+ 1 2))"}]}, ["env", "--chdir=el", "emacs", "--batch", "-L", ".", "--load", "foo-test.el", "--eval", "(message \"%s\" (+ 1 2))"]),
+                ("emacs", {"steps": [{"eval": "(require 'merrinx-config)"}, {"load": "el/sub/bar-test.el"}], "ert": True}, ["emacs", "--batch", "-L", ".", "--eval", "(require 'merrinx-config)", "--load", "el/sub/bar-test.el", "--funcall", "ert-run-tests-batch-and-exit"]),
+            ):
+                result = await self.app.execute(tool, {"root": root, **extra})
+                self.assertEqual(result["status"], "ok", (tool, extra))
+                self.assertEqual(self.records()[-1]["argv"][-len(tail) - 2:], [root, "--command", *tail])
+            (self.p / "kt" / "gradlew").unlink()
+            result = await self.app.execute("gradle", {"root": root, "projectDir": "kt", "command": "check"})
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(self.records()[-1]["argv"][-7:], ["--command", "env", "--chdir=kt", "gradle", "--no-daemon", "--console=plain", "check"])
+            self.assertEqual(self.schema_required(), {"python": ["command"], "make": ["targets"], "gradle": ["command"], "emacs": ["steps"]})
+            accepted = len(self.records())
+            for tool, extra in (
+                ("python", {"projectDir": "py"}),
+                ("python", {"projectDir": "py", "command": "pip"}),
+                ("python", {"projectDir": "py", "command": "ruff-fix"}),
+                ("python", {"projectDir": "py", "command": "mypy", "marker": "slow"}),
+                ("python", {"projectDir": "py", "command": "pytest", "marker": "-k foo"}),
+                ("python", {"projectDir": "py", "command": "pytest", "marker": "a;b"}),
+                ("python", {"projectDir": "py", "command": "pytest", "paths": ["--pdb"]}),
+                ("python", {"projectDir": "py", "command": "pytest", "paths": ["../x"]}),
+                ("python", {"projectDir": "py", "command": "pytest", "args": ["-x"]}),
+                ("python", {"projectDir": "web", "command": "pytest"}),
+                ("make", {"projectDir": "mk"}),
+                ("make", {"projectDir": "mk", "targets": []}),
+                ("make", {"projectDir": "mk", "targets": ["install"]}),
+                ("make", {"projectDir": "mk", "targets": ["check", "check"]}),
+                ("make", {"projectDir": "mk", "targets": ["TEST=Foo"]}),
+                ("make", {"projectDir": "mk", "targets": "check"}),
+                ("make", {"projectDir": "web", "targets": ["check"]}),
+                ("make", {"projectDir": "mk", "command": "check"}),
+                ("gradle", {"projectDir": "kt", "command": "publish"}),
+                ("gradle", {"projectDir": "kt", "command": "build", "tests": ["FooTest"]}),
+                ("gradle", {"projectDir": "kt", "command": "test", "tests": ["--debug-jvm"]}),
+                ("gradle", {"projectDir": "web", "command": "build"}),
+                ("npm", {"projectDir": "web", "command": "script"}),
+                ("npm", {"projectDir": "web", "command": "script", "script": "deploy"}),
+                ("npm", {"projectDir": "web", "command": "script", "script": "postinstall"}),
+                ("npm", {"projectDir": "web", "command": "tsc", "script": "test"}),
+                ("npm", {"projectDir": "web", "command": "script", "script": ["test"]}),
+                ("npm", {"projectDir": "web", "command": "script", "script": "lint:fix"}),
+                ("npm", {"projectDir": "web", "command": "script", "script": "test:watch"}),
+                ("npm", {"projectDir": "web", "command": "script", "script": "test:e2e:ui"}),
+                ("npm", {"projectDir": "web", "command": "script", "script": "dependencies:report"}),
+                ("npm", {"projectDir": "web", "command": "script", "script": "dev"}),
+                ("npm", {"projectDir": "web", "command": "script", "script": "check"}),
+                ("npm", {"projectDir": "web", "command": "script", "script": "test; rm -rf /"}),
+                ("npm", {"projectDir": "web", "command": "script", "script": "-test"}),
+                ("emacs", {"steps": []}),
+                ("emacs", {"steps": [{"load": "el/missing.el"}]}),
+                ("emacs", {"steps": [{"load": "../outside.el"}]}),
+                ("emacs", {"steps": [{"load": "/tmp/x.el"}]}),
+                ("emacs", {"steps": [{"load": "el/foo-test.txt"}]}),
+                ("emacs", {"steps": [{"load": "el/escape.el"}]}),
+                ("emacs", {"steps": [{"eval": ""}]}),
+                ("emacs", {"steps": [{"eval": "(a)\x00"}]}),
+                ("emacs", {"steps": [{"eval": "(a)", "load": "el/foo-test.el"}]}),
+                ("emacs", {"steps": [{"funcall": "kill-emacs"}]}),
+                ("emacs", {"steps": ["(a)"]}),
+                ("emacs", {"steps": [{"eval": "(a)"}], "ert": "yes"}),
+                ("emacs", {"steps": [{"eval": "(a)"}], "args": ["-Q"]}),
+                ("emacs", {"projectDir": "el", "steps": [{"load": "../mk/Makefile.el"}]}),
+            ):
+                result = await self.app.execute(tool, {"root": root, **extra})
+                self.assertEqual(result["status"], "invalid_arguments", (tool, extra))
+            self.assertEqual(len(self.records()), accepted)
+
+        def schema_required(self):
+            return {tool: self.app.schema(tool)["required"] for tool in ("python", "make", "gradle", "emacs")}
 
         async def test_build_runs_in_dev_shell_and_tolerates_hook_output(self):
             root = str(self.p)
@@ -559,7 +739,7 @@ let
                 "with Path(os.getcwd(), '.nix-mcp-devshell-invocations.jsonl').open('a', encoding='utf-8') as f:\n"
                 "    f.write(json.dumps({'tool': name, 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'environment': dict(os.environ)}) + chr(10))\n"
             )
-            for name in ("sbtn", "cabal", "npm", "true"):
+            for name in ("sbtn", "cabal", "npm", "cargo", "mvn", "sqlfluff", "pg_prove", "uv", "make", "gradle", "emacs", "true"):
                 script = directory / name
                 script.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(recorder)!r})\n")
                 script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -571,6 +751,11 @@ let
         async def test_jail_mode_develop_sbt_cabal_npm_exact_argv(self):
             root = str(self.p)
             (self.p / "package.json").write_text("{}")
+            (self.p / "Cargo.toml").write_text("")
+            (self.p / "pom.xml").write_text("")
+            (self.p / "pyproject.toml").write_text("")
+            (self.p / "Makefile").write_text("")
+            (self.p / "build.gradle").write_text("")
             jail, jail_args, bash, home = self.make_jail()
             fakebin = self.fake_bin()
             dev_env = f'export PATH="{fakebin}:$PATH"\n'
@@ -580,6 +765,13 @@ let
                 ("sbt", {"tasks": ["scalafixAll", "core/test"]}, ["sbtn", "scalafixAll", "core/test"]),
                 ("cabal", {"command": "test", "targets": ["all"]}, ["cabal", "test", "all", "--test-show-details=streaming"]),
                 ("npm", {"command": "ci"}, ["npm", "ci"]),
+                ("cargo", {"command": "clippy"}, ["cargo", "clippy", "--locked", "--all-targets"]),
+                ("maven", {"command": "verify"}, ["mvn", "-B", "--no-transfer-progress", "verify"]),
+                ("sql", {"command": "pg-prove", "paths": ["tests"]}, ["pg_prove", "--nocolor", "--recurse", "--ext", ".sql", "tests"]),
+                ("python", {"command": "pytest"}, ["uv", "run", "--locked", "pytest"]),
+                ("make", {"targets": ["check"]}, ["make", "check"]),
+                ("gradle", {"command": "test"}, ["gradle", "--no-daemon", "--console=plain", "test"]),
+                ("emacs", {"steps": [{"eval": "(message \"ok\")"}]}, ["emacs", "--batch", "-L", ".", "--eval", "(message \"ok\")"]),
             )
             for tool, extra, cmd in cases:
                 self.config({"devEnv": dev_env})
@@ -892,7 +1084,7 @@ let
                 await client.notification("notifications/initialized")
                 self.assertIn("result", await client.request("ping"))
                 listed = (await client.request("tools/list"))["result"]["tools"]
-                self.assertEqual({tool["name"] for tool in listed}, {"flake_metadata", "flake_show", "flake_check", "eval", "build", "develop", "run", "sbt", "cabal", "npm"})
+                self.assertEqual({tool["name"] for tool in listed}, {"flake_metadata", "flake_show", "flake_check", "eval", "build", "develop", "run", "sbt", "cabal", "npm", "cargo", "maven", "sql", "python", "make", "gradle", "emacs"})
                 for tool in listed:
                     self.assertEqual(tool["inputSchema"]["type"], "object")
                     self.assertIn("root", tool["inputSchema"]["properties"])

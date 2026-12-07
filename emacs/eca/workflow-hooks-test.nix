@@ -752,6 +752,13 @@ assert containsAll emacsModule [
   "nix__sbt"
   "nix__cabal = { };"
   "nix__npm = { };"
+  "nix__cargo = { };"
+  "nix__maven = { };"
+  "nix__sql = { };"
+  "nix__python = { };"
+  "nix__make = { };"
+  "nix__gradle = { };"
+  "nix__emacs = { };"
   "builtins.toJSON { owners = cfg.eca.ghMcp.owners; }"
   "gh__issue_view = { };"
   "gh__project_item_list = { };"
@@ -966,8 +973,27 @@ assert containsAll (builtins.readFile ./skills/vue-typescript/SKILL.md) [
   "`nix__npm`"
   "Do not run these tools or `nix develop` through the shell"
 ];
-assert containsAll verifier [ "run `nix__npm`" ];
-assert containsAll globalInstructions [ "`nix__npm` with `command`" ];
+assert containsAll verifier [
+  "run `nix__npm`"
+  "run `nix__maven`"
+  "run `nix__cargo`"
+  "run `nix__sql`"
+  "run `nix__python`"
+  "run `nix__gradle`"
+  "run `nix__make`"
+  "run `nix__emacs`"
+];
+assert containsAll globalInstructions [
+  "`nix__npm` with `command`"
+  "`nix__cargo` with `command`"
+  "`nix__maven` with `command`"
+  "`nix__sql` with `command`"
+  "`nix__python` with `command`"
+  "`nix__make` with `targets`"
+  "`nix__gradle` with `command`"
+  "`nix__emacs` with `steps`"
+];
+assert containsAll (builtins.readFile ./skills/java/SKILL.md) [ "`nix__maven`" ];
 assert containsAll (builtins.readFile ./skills/scala/SKILL.md) [
   "name: scala"
   "`scala-sbt` skill"
@@ -1064,7 +1090,6 @@ assert containsAll emacsModule [
   "docker__rm = { };"
   "[ \"extraConfigs\" ]"
   "./eca/AGENTS-jail-docker.md"
-  ".local/state/merrinx-emacs"
 ];
 
 pkgs.runCommand "eca-workflow-hooks-test"

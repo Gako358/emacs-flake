@@ -373,10 +373,9 @@ assert offExtraConfig == "(require 'merrinx-config)\n";
 assert lib.hasInfix "## Unjailed session" onAgentsText && !(lib.hasInfix "## Jail" onAgentsText);
 assert lib.hasInfix ''(setq my/eca-jail-launcher "'' onExtraConfig;
 
-# per-project cache plus the Metals approval store are persisted.
+# per-project cache is persisted.
 assert lib.elem ".cache/eca" onPersistDirs;
 assert lib.elem ".config/github-copilot" onPersistDirs;
-assert lib.elem ".local/state/merrinx-emacs" onPersistDirs;
 assert lib.elem ".cache/nix-mcp" onPersistDirs;
 assert lib.elem ".cache/eca-jail" onPersistDirs;
 

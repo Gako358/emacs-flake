@@ -3,16 +3,6 @@ _:
   order = 804;
   elisp = ''
     ;;; Grep
-    (use-package wgrep
-      :ensure t
-      :defer t
-      :commands (wgrep-change-to-wgrep-mode wgrep-finish-edit)
-      :init
-      (with-eval-after-load 'evil-leader
-        (evil-leader/set-key
-          "fe" 'wgrep-change-to-wgrep-mode
-          "fs" 'wgrep-finish-edit)))
-
     ;; fd and rg both skip dotfiles/dot-directories by default; append
     ;; --hidden so the from-root search commands also descend into hidden
     ;; files (e.g. ~/.config). ARGS may be a string or list depending on

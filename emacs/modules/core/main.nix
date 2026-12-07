@@ -299,7 +299,7 @@ _:
   ;; Ensure Emacs loads the most recent byte-compiled files.
   (setq load-prefer-newer t)
 
-    ;; Increase read-process-output — helps eglot and LSP performance
+    ;; Increase read-process-output — helps ECA and other process-heavy clients
   (setq read-process-output-max (* 1024 1024))
 
   ;; Faster which-key popup
@@ -346,6 +346,6 @@ _:
 
   ;; NOTE: `evil-want-keybinding' / `evil-want-integration' are set in the
   ;; "Early Init" section at the very top of this file, since some packages
-  ;; (eca, eldoc-box) transitively load evil before this section runs.
+  ;; (e.g. eca) transitively load evil before this section runs.
   '';
 }

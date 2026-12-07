@@ -85,8 +85,11 @@ Keep this file short and high-signal — under ~300 lines is a good target.
 
 ## Verifying your work
 
-- Before saying you're done, check `eca__editor_diagnostics` and resolve
-  anything you introduced.
+- Before saying you're done, run the relevant `nix__*` build, test and
+  lint checks and resolve anything you introduced; they are the
+  authoritative signal. Emacs runs no language servers, so
+  `eca__editor_diagnostics` does not report compiler errors and an empty
+  result proves nothing.
 - Full initial verification covers the complete current change set and reports all findings together in one response. Full initial review covers the complete diff and reports all actionable findings together; review follows verification even when checks fail.
 - The lead combines verifier, reviewer, and security findings into bounded remediation batches. After each implementation invocation, verifier runs the applicable initial or subsequent checks, followed by reviewer and required security review; subsequent gates cover resolution and regressions. Continue outcome-driven cycles until the latest verifier passes and all required reviews are clear, or a genuine blocker or user decision stops progress.
 - Final `summary` follows PASSED verification and CLEAR required reviews.
@@ -104,7 +107,7 @@ Tailor examples and idioms to these by default:
 
 - **Nix / NixOS / home-manager** — flake-based; prefer `flake-parts` style.
 - **Emacs Lisp** — `use-package`, `evil`-friendly, lexical binding on.
-- **Scala** — Metals + sbt; idiomatic FP where it pays off.
+- **Scala** — sbt; idiomatic FP where it pays off.
 - **Haskell** — GHC2021, prefer the simplest extension set that works.
 - **TypeScript / Vue 3** — strict mode, `script setup`, composition API.
 - **Python** — type-annotated, `ruff`/`black` formatted.
@@ -123,22 +126,65 @@ Tailor examples and idioms to these by default:
     `containerTests/Test/compile`, `scalafixAll --check`,
     `scalafmtCheckAll`).
   - Node/Vite frontends: `nix__npm` with `command` `ci`, `vitest`,
-    `vue-tsc`, `eslint`, `prettier` or `vite-build`, optional `devShell`
-    and `projectDir` (the directory holding `package.json`, e.g.
-    `modules/nmkp-app-core`). `vitest` takes optional `files` filters.
-    Tools run from the project's `node_modules` and are never downloaded;
-    run `ci` first when they are missing. Playwright/E2E is not covered.
-  - Flake outputs (including fixed-output hash checks such as
+    `vue-tsc`, `tsc`, `eslint`, `prettier`, `vite-build` or `script`,
+    optional `devShell` and `projectDir` (the directory holding
+    `package.json`, e.g. `modules/nmkp-app-core`). `vitest` takes optional
+    `files` filters. `script` runs a package script defined in that
+    `package.json` (`npm run <script>`, also at workspace roots) whose
+    `:`-separated name contains `test`, `lint`, `typecheck`,
+    `type-check`, `build` or `check` and no `watch`, `ui`, `headed`,
+    `dev`, `fix`, `serve`, `preview`, `start` or `debug` segment, e.g.
+    `format:check`, `imports:check`, `test:run` or `test:e2e:ci`. Prefer
+    `script` when the project defines the matching check, since the
+    fixed commands may check a different file set. Tools run from the
+    project's `node_modules` and are never downloaded; run `ci` first
+    when they are missing. Playwright needs the project's backing
+    services; run it through the project's `e2e` make target when it
+    has one.
+  - Python (uv projects): `nix__python` with `command` `pytest`,
+    `ruff-check`, `ruff-format-check` or `mypy`, optional `devShell`,
+    `projectDir` (the directory holding `pyproject.toml`) and `paths`.
+    `pytest` takes an optional `marker` expression (e.g.
+    `not integration`). Commands run through `uv run --locked`.
+  - Make: `nix__make` with `targets` from `check`, `lint`, `test`,
+    `typecheck`, `format-check`, `compile`, `test-compile`, `build`,
+    `frontend-check`, `backend-lint`, `e2e` and `test-e2e`, optional
+    `devShell` and `projectDir`. When a project defines `make check` as its
+    definition of green, run that.
+  - Emacs Lisp: `nix__emacs` with `steps`, an ordered list of
+    `{"load": "<relative .el file>"}` and `{"eval": "<expression>"}`,
+    optional `ert` (runs `ert-run-tests-batch-and-exit` last), `devShell`
+    and `projectDir`. It runs `emacs --batch -L .` from the dev shell, so
+    in this flake the configured Emacs is used; evaluate
+    `(progn (require 'package) (package-initialize) (require 'merrinx-config))`
+    first to load the full configuration.
+  - Kotlin/Gradle: `nix__gradle` with `command` `build`, `test` or
+    `check`, optional `devShell` and `projectDir`. It uses `./gradlew`
+    when present. `test` takes optional `tests` patterns.
+  - Rust: `nix__cargo` with `command` `build`, `test`, `clippy` or
+    `fmt-check`, optional `devShell` and `projectDir` (the directory
+    holding `Cargo.toml`). `test` takes an optional `filter`. Builds use
+    `--locked`.
+  - Java/Maven: `nix__maven` with `command` `compile`, `test` or `verify`,
+    optional `devShell` and `projectDir` (the directory holding
+    `pom.xml`). `test` and `verify` take optional `tests` patterns
+    (`FooTest`, `FooTest#method`, `com.example.*IT`).
+  - SQL/Postgres: `nix__sql` with `command` `sqlfluff-lint` (optional
+    `paths` and `dialect`) or `pg-prove` (pgTAP tests; `paths` required,
+    directories are searched for `.sql` files). `pg-prove` connects with
+    the dev shell's `PG*` environment.
+  - Flake outputs (including Nix-built Docker images such as
+    `api_image`, and fixed-output hash checks such as
     `sbtDepsCache`): `nix__build` with `attributes` and optional
     `devShell`. It runs a pure `nix build` inside the dev shell, matching
     my direnv workflow; read `specified:`/`got:` hashes from its stderr.
     Do not use `--impure`, and do not ask me to run `nix build`.
   - `root` is the repository or worktree flake directory. Calls on the
     same root queue in order, and heavy calls (`flake_check`, `build`,
-    `develop`, `run`, `sbt`, `cabal`, `npm`) also share a small machine-wide job
-    limit across all ECA sessions. Queued calls block until their turn, so
-    do not cancel or retry them. On `unauthorized_root`, stop and tell me
-    which root to authorize.
+    `develop`, `run` and every language tool above) also share a small
+    machine-wide job limit across all ECA sessions. Queued calls block
+    until their turn, so do not cancel or retry them. On
+    `unauthorized_root`, stop and tell me which root to authorize.
   - The `nix__*` tools allow import-from-derivation, so they may evaluate
     and build any dev shell (`ci`, `default`, `haskell`, ...) or output,
     including ones that pull in Haskell packages. Use them for that; the

@@ -120,6 +120,13 @@ let
       nix__sbt = { };
       nix__cabal = { };
       nix__npm = { };
+      nix__cargo = { };
+      nix__maven = { };
+      nix__sql = { };
+      nix__python = { };
+      nix__make = { };
+      nix__gradle = { };
+      nix__emacs = { };
     };
   };
   ghMcpManaged = cfg.eca.settings != null && cfg.eca.ghMcp.enable;
@@ -750,7 +757,6 @@ in
           directories = [
             ".cache/eca"
             ".config/github-copilot"
-            ".local/state/merrinx-emacs"
           ]
           ++ lib.optional nixMcpManaged ".cache/nix-mcp"
           ++ lib.optional (jailCacheRelative != null) jailCacheRelative;

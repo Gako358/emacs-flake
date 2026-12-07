@@ -8,8 +8,6 @@ _:
         :custom
         (haskell-ts-use-indent t)
         (haskell-ts-ghci "ghci")
-        :hook (haskell-ts-mode . (lambda ()
-      			       (require 'lsp-haskell)))
         :mode (("\\.hs\\'" . haskell-ts-mode)
       	   ("\\.cabal\\'" . haskell-ts-mode)))
   '';

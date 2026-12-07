@@ -75,7 +75,6 @@ checks.<system>.git-mcp          # Git MCP server integration test
 checks.<system>.hm-module        # home-manager module evaluation test
 checks.<system>.docker-mcp       # Docker MCP server unit tests
 checks.<system>.docker-mcp-vm    # Docker MCP proxy integration test (NixOS VM)
-checks.<system>.metals-gate      # Metals build approval gate unit tests
 checks.<system>.workflow-hooks   # lead workflow hook integration tests
 checks.<system>.nix-mcp          # Nix MCP server tests
 checks.<system>.gh-mcp           # GitHub MCP server tests
@@ -367,14 +366,6 @@ to ~127.0.0.1~. Host networking is allowed, with ~NET_RAW~, ~NET_ADMIN~ and
 
 The Docker tools (~docker__ps~, ~docker__logs~, ~docker__rm~) see only the
 session's containers. Everything the session created is removed when it ends.
-
-** Metals build approval
-
-Before Metals starts (~M-x lsp~ in a Scala project), Emacs asks you to
-approve the project's build files: show changes, approve, or cancel. It asks
-again when they change. Approvals are stored in
-~~/.local/state/merrinx-emacs/metals-gate.eld~. ~metals.autoImportBuilds~ is
-~"off"~.
 
 ** Host requirements
 
