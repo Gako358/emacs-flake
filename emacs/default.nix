@@ -123,12 +123,13 @@ let
     };
   };
   ghMcpManaged = cfg.eca.settings != null && cfg.eca.ghMcp.enable;
+  ghOwnersFile = pkgs.writeText "gh-mcp-owners.json" (builtins.toJSON { owners = cfg.eca.ghMcp.owners; });
   ghMcpSettings = lib.optionalAttrs ghMcpManaged {
     mcpServers.gh = {
       command = lib.getExe cfg.eca.ghMcp.package;
       args = [
         "--config"
-        (pkgs.writeText "gh-mcp-owners.json" (builtins.toJSON { owners = cfg.eca.ghMcp.owners; }))
+        ghOwnersFile
       ];
       env = { };
       disabled = false;
@@ -162,7 +163,8 @@ let
       actions = [ { type = "shell"; file = "${ecaHooks.prReviewApproval}/bin/eca-pr-review-approval"; } ];
     };
   };
-  agentBusSettings = lib.optionalAttrs (cfg.eca.settings != null && cfg.eca.agentBus.enable) {
+  busManaged = cfg.eca.settings != null && cfg.eca.agentBus.enable;
+  agentBusSettings = lib.optionalAttrs busManaged {
     mcpServers.bus = {
       command = lib.getExe cfg.eca.agentBus.package;
       args = [ ];
@@ -193,6 +195,186 @@ let
         reviewStandardsSettings
         cfg.eca.extraSettings
       ];
+
+  jailManaged = cfg.eca.settings != null && cfg.eca.jail.enable;
+  gitMcpManaged = jailManaged && cfg.eca.gitMcp.enable;
+  dockerMcpManaged = jailManaged && cfg.eca.dockerMcp.enable;
+
+  gitMcpSettings = lib.optionalAttrs gitMcpManaged {
+    toolCall.approval.allow.git__fetch = { };
+    hooks.version-git-mcp-approval = {
+      type = "preToolCall";
+      matcher = "git__push";
+      visible = false;
+      description = "Auto-approve version-agent git__push calls";
+      actions = [ { type = "shell"; file = "${ecaHooks.gitMcpApproval}/bin/eca-version-git-mcp-approval"; } ];
+    };
+  };
+
+  dockerMcpSettings = lib.optionalAttrs dockerMcpManaged {
+    toolCall.approval.allow = {
+      docker__ps = { };
+      docker__logs = { };
+      docker__rm = { };
+    };
+  };
+
+  jailPathGuardHook = {
+    type = "preToolCall";
+    matcher = "eca__(read_file|write_file|edit_file|preview_file_change|grep|directory_tree|move_file|editor_definition|editor_references|editor_diagnostics)";
+    visible = false;
+    description = "Deny jailed file and editor tool access outside the session roots";
+    actions = [ { type = "shell"; file = "${ecaHooks.jailPathGuard}/bin/eca-jail-path-guard"; } ];
+  };
+
+  jailDenyRegex = "^/(proc|sys|dev|run)(/|$)";
+  jailGuardedTools = [
+    "eca__read_file"
+    "eca__write_file"
+    "eca__edit_file"
+    "eca__preview_file_change"
+    "eca__grep"
+    "eca__directory_tree"
+    "eca__move_file"
+    "eca__editor_definition"
+    "eca__editor_references"
+    "eca__editor_diagnostics"
+  ];
+  jailBridge = name: {
+    command = "${pkgs.socat}/bin/socat";
+    args = [ "STDIO" "UNIX-CONNECT:/run/eca-jail/mcp/${name}.sock" ];
+    env = { };
+    disabled = false;
+  };
+  jailBridges = lib.genAttrs (
+    lib.optional nixMcpManaged "nix"
+    ++ lib.optional ghMcpManaged "gh"
+    ++ lib.optional busManaged "bus"
+    ++ lib.optional gitMcpManaged "git"
+    ++ lib.optional dockerMcpManaged "docker"
+  ) jailBridge;
+  jailFolded = builtins.removeAttrs (
+    lib.foldl' lib.recursiveUpdate cfg.eca.settings [
+      nixMcpSettings
+      ghMcpSettings
+      agentBusSettings
+      gitMcpSettings
+      dockerMcpSettings
+      reviewStandardsSettings
+      cfg.eca.extraSettings
+    ]
+  ) [ "extraConfigs" ];
+  jailDenyFor =
+    tool:
+    let
+      existing = jailFolded.toolCall.approval.deny.${tool} or null;
+    in
+    if existing == null then
+      { argsMatchers.path = [ jailDenyRegex ]; }
+    else if existing == { } then
+      existing
+    else if
+      builtins.attrNames existing == [ "argsMatchers" ] && builtins.attrNames existing.argsMatchers == [ "path" ]
+    then
+      { argsMatchers.path = [ jailDenyRegex ] ++ existing.argsMatchers.path; }
+    else
+      throw "programs.merrinx-emacs: cannot merge the jail deny rule for ${tool}";
+  jailEcaSettings =
+    let
+      toolCall = jailFolded.toolCall or { };
+      approval = toolCall.approval or { };
+    in
+    jailFolded
+    // {
+      mcpServers = (jailFolded.mcpServers or { }) // jailBridges;
+      hooks = (jailFolded.hooks or { }) // { jail-path-guard = jailPathGuardHook; };
+      toolCall = toolCall // {
+        shellCommand = {
+          path = "${cfg.eca.jail.package}/bin/eca-jail-shell";
+          args = [ "-c" ];
+        };
+        approval = approval // {
+          deny = (approval.deny or { }) // lib.genAttrs jailGuardedTools jailDenyFor;
+        };
+      };
+    };
+
+  ecaConfigFile = pkgs.writeText "eca-config.json" (builtins.toJSON jailEcaSettings);
+
+  baseAgentsText = lib.optionalString (cfg.eca.globalAgentsFile != null) (
+    builtins.readFile cfg.eca.globalAgentsFile
+    + lib.optionalString (cfg.eca.reviewStandardsFile != null) ''
+
+      Learned review standards file: `${cfg.eca.reviewStandardsFile}`
+    ''
+  );
+
+  jailAgentsFile = pkgs.writeText "eca-jail-AGENTS.md" (
+    baseAgentsText
+    + builtins.readFile ./eca/AGENTS-jail.md
+    + lib.optionalString dockerMcpManaged (builtins.readFile ./eca/AGENTS-jail-docker.md)
+  );
+
+  dockerMcpExe = lib.getExe cfg.eca.dockerMcp.package;
+
+  jailLauncherConfig = {
+    schemaVersion = 1;
+    ecaConfig = "${ecaConfigFile}";
+    agentsFile = "${jailAgentsFile}";
+    cacheDir = cfg.eca.jail.cacheDir;
+    nix = "${pkgs.nix}/bin/nix";
+    reviewStandardsFile = cfg.eca.reviewStandardsFile;
+    mcp = {
+      nix =
+        if nixMcpManaged then
+          {
+            command = [ (lib.getExe cfg.eca.nixMcp.package) ];
+            roots = cfg.eca.nixMcp.roots;
+            rootParents = cfg.eca.nixMcp.rootParents;
+            maxConcurrentJobs = cfg.eca.nixMcp.maxConcurrentJobs;
+            slice = if cfg.eca.nixMcp.slice != null then "nix-mcp.slice" else null;
+          }
+        else
+          null;
+      gh =
+        if ghMcpManaged then
+          { command = [ (lib.getExe cfg.eca.ghMcp.package) "--config" "${ghOwnersFile}" ]; }
+        else
+          null;
+      bus = if busManaged then { command = [ (lib.getExe cfg.eca.agentBus.package) ]; } else null;
+      git =
+        if gitMcpManaged then
+          {
+            command = [ (lib.getExe cfg.eca.gitMcp.package) ];
+            owners = cfg.eca.gitMcp.owners;
+          }
+        else
+          null;
+      docker =
+        if dockerMcpManaged then
+          {
+            command = [ dockerMcpExe "mcp" ];
+            proxyCommand = [ dockerMcpExe "proxy" ];
+            cleanupCommand = [ dockerMcpExe "cleanup" ];
+            upstream = cfg.eca.dockerMcp.upstream;
+            allowHostNetwork = cfg.eca.dockerMcp.allowHostNetwork;
+          }
+        else
+          null;
+    };
+  };
+
+  jailConfigJson = pkgs.writeText "eca-jail-launch-config.json" (builtins.toJSON jailLauncherConfig);
+
+  jailLauncher = pkgs.writeShellScript "eca-jail-launch" ''
+    exec ${cfg.eca.jail.package}/bin/eca-jail-launch --config ${jailConfigJson} "$@"
+  '';
+
+  jailCacheRelative =
+    if jailManaged && lib.hasPrefix (config.home.homeDirectory + "/") cfg.eca.jail.cacheDir then
+      lib.removePrefix (config.home.homeDirectory + "/") cfg.eca.jail.cacheDir
+    else
+      null;
 in
 {
   options.programs.merrinx-emacs = {
@@ -393,6 +575,83 @@ in
         };
       };
 
+      jail = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Whether to run every ECA session through the per-project
+            bubblewrap jail (`eca-jail-launch`). Only takes effect when
+            `eca.settings` is managed (not `null`).
+          '';
+        };
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = pkgs.callPackage ./eca/jail { };
+          defaultText = lib.literalExpression "pkgs.callPackage ./eca/jail { }";
+          description = "The ECA jail launcher, inner wrapper and Landlock helper package.";
+        };
+        cacheDir = lib.mkOption {
+          type = lib.types.str;
+          default = "${config.xdg.cacheHome}/eca-jail";
+          defaultText = lib.literalExpression ''"''${config.xdg.cacheHome}/eca-jail"'';
+          description = "Absolute directory holding per-project jailed ECA state.";
+        };
+      };
+
+      gitMcp = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = cfg.eca.ghMcp.enable;
+          defaultText = lib.literalExpression "cfg.eca.ghMcp.enable";
+          description = ''
+            Whether to run the jailed git MCP server (fetch and push against
+            GitHub remotes owned by `gitMcp.owners`). Only takes effect when
+            the jail is managed.
+          '';
+        };
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = pkgs.callPackage ./eca/git-mcp { };
+          defaultText = lib.literalExpression "pkgs.callPackage ./eca/git-mcp { }";
+          description = "The git MCP server package.";
+        };
+        owners = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          default = cfg.eca.ghMcp.owners;
+          defaultText = lib.literalExpression "cfg.eca.ghMcp.owners";
+          description = "GitHub users or organizations whose remotes the git MCP server may fetch from and push to.";
+        };
+      };
+
+      dockerMcp = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Whether to run the jailed Docker MCP server (`docker__ps`,
+            `docker__logs`, `docker__rm`) against a session-scoped Docker
+            proxy. Requires the jail to be managed.
+          '';
+        };
+        package = lib.mkOption {
+          type = lib.types.package;
+          default = pkgs.callPackage ./eca/docker-mcp { };
+          defaultText = lib.literalExpression "pkgs.callPackage ./eca/docker-mcp { }";
+          description = "The docker-mcp proxy and MCP server package.";
+        };
+        upstream = lib.mkOption {
+          type = lib.types.str;
+          default = "/run/eca-docker-proxy/docker.sock";
+          description = "Absolute path of the system eca-docker-proxy socket the session proxy forwards to.";
+        };
+        allowHostNetwork = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Whether containers created through the Docker MCP server may use host networking.";
+        };
+      };
+
       commandsDir = lib.mkOption {
         type = lib.types.nullOr lib.types.path;
         default = ./eca/commands;
@@ -437,13 +696,30 @@ in
       ++ lib.optional (cfg.eca.reviewStandardsFile != null) {
         assertion = lib.hasPrefix "/" cfg.eca.reviewStandardsFile;
         message = "programs.merrinx-emacs.eca.reviewStandardsFile must be an absolute path.";
-      };
+      }
+      ++ lib.optional jailManaged {
+        assertion = lib.hasPrefix "/" cfg.eca.jail.cacheDir;
+        message = "programs.merrinx-emacs.eca.jail.cacheDir must be an absolute path when the jail is managed.";
+      }
+      ++ lib.optional gitMcpManaged {
+        assertion =
+          cfg.eca.gitMcp.owners != [ ]
+          && lib.all (owner: builtins.match "[A-Za-z0-9][A-Za-z0-9-]{0,38}" owner != null) cfg.eca.gitMcp.owners
+          && lib.length (lib.unique (map lib.toLower cfg.eca.gitMcp.owners)) == lib.length cfg.eca.gitMcp.owners;
+        message = "programs.merrinx-emacs.eca.gitMcp.owners must be a nonempty list of unique GitHub logins when git MCP is managed.";
+      }
+      ++ [
+        {
+          assertion = !cfg.eca.dockerMcp.enable || jailManaged;
+          message = "programs.merrinx-emacs.eca.dockerMcp.enable requires the jail to be managed (eca.settings != null && eca.jail.enable).";
+        }
+      ];
 
     programs.emacs = {
       enable = true;
       package = cfg.package;
       extraPackages = emacsLib.emacsPackagesWithConfig;
-      extraConfig = emacsLib.extraConfig;
+      extraConfig = emacsLib.extraConfig + lib.optionalString jailManaged "\n(setq my/eca-jail-launcher \"${jailLauncher}\")\n";
     };
 
     # Emacs server (daemon) + client integration.
@@ -474,8 +750,10 @@ in
           directories = [
             ".cache/eca"
             ".config/github-copilot"
+            ".local/state/merrinx-emacs"
           ]
-          ++ lib.optional nixMcpManaged ".cache/nix-mcp";
+          ++ lib.optional nixMcpManaged ".cache/nix-mcp"
+          ++ lib.optional (jailCacheRelative != null) jailCacheRelative;
         };
       };
 
@@ -501,11 +779,7 @@ in
     xdg.configFile = lib.mkMerge [
       (lib.mkIf (cfg.eca.globalAgentsFile != null) {
         "eca/AGENTS.md".text =
-          builtins.readFile cfg.eca.globalAgentsFile
-          + lib.optionalString (cfg.eca.reviewStandardsFile != null) ''
-
-            Learned review standards file: `${cfg.eca.reviewStandardsFile}`
-          '';
+          baseAgentsText + lib.optionalString jailManaged (builtins.readFile ./eca/AGENTS-unjailed.md);
       })
       (lib.mkIf (effectiveEcaSettings != null) {
         "eca/config.json".text = builtins.toJSON effectiveEcaSettings;

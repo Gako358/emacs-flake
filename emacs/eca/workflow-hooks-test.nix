@@ -6,6 +6,8 @@ let
   gate = hooks.gate;
   record = hooks.record;
   verify = hooks.verify;
+  gitMcpApproval = hooks.gitMcpApproval;
+  jailPathGuard = hooks.jailPathGuard;
 
   expectedAgents = {
     remediator = {
@@ -259,6 +261,142 @@ let
         (let ((prompt (alist-get (car expected) my/eca-combined-routing-prompts nil nil #'equal)))
           (dolist (route (cdr expected))
             (should (string-match-p (regexp-quote route) prompt))))))
+    (ert-run-tests-batch-and-exit)
+  '';
+  ecaJailProductionFile = pkgs.writeText "eca-jail-production.el" ecaElisp;
+  fakeJailLauncherOk = pkgs.writeShellScript "fake-eca-jail-launch-ok" ''
+    exit 0
+  '';
+  fakeJailLauncherFail = pkgs.writeShellScript "fake-eca-jail-launch-fail" ''
+    printf 'eca-jail: root /bad is not canonical\n' >&2
+    exit 3
+  '';
+  jailRegression = pkgs.writeText "eca-jail-regression.el" ''
+    (require 'ert)
+    (provide 'eca)
+    (defvar eca-find-root-for-buffer-function nil)
+    (defvar test-session nil)
+    (defvar test-yes-or-no-answer t)
+    (defvar test-root "/tmp/eca-jail-regression-root")
+    (defvar test-command (list "eca" "server"))
+    (defvar eca-calls 0)
+    (defvar last-wrap-result nil)
+    (setq eca-find-root-for-buffer-function (lambda () test-root))
+    (defun eca-session () test-session)
+    (defun eca--session-workspace-folders (session) (plist-get session :folders))
+    (defun yes-or-no-p (&rest _) test-yes-or-no-answer)
+    (defun eca (&rest _)
+      (setq eca-calls (1+ eca-calls))
+      (setq last-wrap-result (my/eca-jail-wrap-command test-command (list test-root))))
+    (defun load-production-form (source symbol)
+      (with-temp-buffer
+        (insert-file-contents source)
+        (goto-char (point-min))
+        (let (form)
+          (while (and (not form) (not (eobp)))
+            (let ((candidate (read (current-buffer))))
+              (when (and (listp candidate)
+                         (memq (car candidate) '(defconst defun defvar))
+                         (eq (cadr candidate) symbol))
+                (setq form candidate))))
+          (unless form
+            (error "Production form not found: %s" symbol))
+          form)))
+    (defun load-production-put-form (source symbol)
+      (with-temp-buffer
+        (insert-file-contents source)
+        (goto-char (point-min))
+        (let (form)
+          (while (and (not form) (not (eobp)))
+            (let ((candidate (read (current-buffer))))
+              (when (and (listp candidate)
+                         (eq (car candidate) 'put)
+                         (equal (cadr candidate) (list 'quote symbol)))
+                (setq form candidate))))
+          (unless form
+            (error "Production put form not found: %s" symbol))
+          form)))
+    (dolist (symbol '(my/eca-jail-launcher
+                      my/eca-jail-bypass
+                      my/eca-unjailed-roots
+                      my/eca-jail-wrap-command
+                      my/eca-unjailed
+                      my/eca--forget-unjailed
+                      my/eca-unjailed-p))
+      (eval (load-production-form "${ecaJailProductionFile}" symbol)))
+    (eval (load-production-put-form "${ecaJailProductionFile}" 'my/eca-jail-bypass))
+
+    (ert-deftest wrap-command-nil-launcher ()
+      (let ((my/eca-jail-launcher nil))
+        (should (equal (my/eca-jail-wrap-command (list "eca" "server") (list "/root"))
+                       (list "eca" "server")))))
+
+    (ert-deftest wrap-command-ok-launcher ()
+      (let ((my/eca-jail-launcher "${fakeJailLauncherOk}"))
+        (should (equal (my/eca-jail-wrap-command (list "eca" "server") (list "/root"))
+                       (list "${fakeJailLauncherOk}" "--root" "/root" "--" "eca" "server")))))
+
+    (ert-deftest wrap-command-check-fails ()
+      (let ((my/eca-jail-launcher "${fakeJailLauncherFail}"))
+        (should-error (my/eca-jail-wrap-command (list "eca" "server") (list "/root")) :type 'user-error)))
+
+    (ert-deftest unjailed-requires-launcher ()
+      (let ((my/eca-jail-launcher nil) (test-session nil) (eca-calls 0))
+        (should-error (my/eca-unjailed) :type 'user-error)
+        (should (= eca-calls 0))))
+
+    (ert-deftest unjailed-refuses-live-session ()
+      (let ((my/eca-jail-launcher "${fakeJailLauncherOk}")
+            (test-session (list :folders (list "/root")))
+            (eca-calls 0))
+        (should-error (my/eca-unjailed) :type 'user-error)
+        (should (= eca-calls 0))))
+
+    (ert-deftest unjailed-declines-on-no ()
+      (let ((my/eca-jail-launcher "${fakeJailLauncherOk}")
+            (test-session nil)
+            (test-yes-or-no-answer nil)
+            (eca-calls 0))
+        (my/eca-unjailed)
+        (should (= eca-calls 0))))
+
+    (ert-deftest unjailed-starts-on-yes-records-root ()
+      (let ((my/eca-jail-launcher "${fakeJailLauncherOk}")
+            (test-session nil)
+            (test-yes-or-no-answer t)
+            (eca-calls 0)
+            (my/eca-unjailed-roots nil)
+            (last-wrap-result nil))
+        (my/eca-unjailed)
+        (should (= eca-calls 1))
+        (should (equal last-wrap-result test-command))
+        (should (member test-root my/eca-unjailed-roots))))
+
+    (ert-deftest stale-unjailed-roots-never-bypass ()
+      (let ((my/eca-jail-launcher "${fakeJailLauncherOk}")
+            (my/eca-unjailed-roots (list test-root)))
+        (should (equal (my/eca-jail-wrap-command test-command (list test-root))
+                       (list "${fakeJailLauncherOk}" "--root" test-root "--" "eca" "server")))))
+
+    (ert-deftest buffer-local-bypass-never-bypasses ()
+      (with-temp-buffer
+        (setq-local my/eca-jail-bypass t)
+        (let ((my/eca-jail-launcher "${fakeJailLauncherOk}"))
+          (should (equal (my/eca-jail-wrap-command test-command (list test-root))
+                         (list "${fakeJailLauncherOk}" "--root" test-root "--" "eca" "server"))))))
+
+    (ert-deftest jail-bypass-is-risky-local-variable ()
+      (should (get 'my/eca-jail-bypass 'risky-local-variable)))
+
+    (ert-deftest forget-unjailed-clears-roots-and-unjailed-p ()
+      (let ((my/eca-unjailed-roots (list test-root "/other"))
+            (test-session (list :folders (list test-root))))
+        (should (my/eca-unjailed-p))
+        (my/eca--forget-unjailed test-session)
+        (should-not (member test-root my/eca-unjailed-roots))
+        (should (member "/other" my/eca-unjailed-roots))
+        (should-not (my/eca-unjailed-p))))
+
     (ert-run-tests-batch-and-exit)
   '';
 in
@@ -911,6 +1049,23 @@ assert containsAll leadNorm [
   "`docs` for all explicitly requested documentation artifact writing"
   "excluding unsolicited documentation work"
 ];
+assert pkgs.lib.hasPrefix "## Jail" (builtins.readFile ./AGENTS-jail.md);
+assert pkgs.lib.hasPrefix "## Unjailed session" (builtins.readFile ./AGENTS-unjailed.md);
+assert pkgs.lib.hasPrefix "### Containers" (builtins.readFile ./AGENTS-jail-docker.md);
+assert containsAll ecaElisp [ "\"eE\"  'my/eca-unjailed" ];
+assert containsAll emacsModule [
+  "matcher = \"git__push\";"
+  "bin/eca-version-git-mcp-approval"
+  "bin/eca-jail-path-guard"
+  "git__fetch = { };"
+  "UNIX-CONNECT:/run/eca-jail/mcp/"
+  "docker__ps = { };"
+  "docker__logs = { };"
+  "docker__rm = { };"
+  "[ \"extraConfigs\" ]"
+  "./eca/AGENTS-jail-docker.md"
+  ".local/state/merrinx-emacs"
+];
 
 pkgs.runCommand "eca-workflow-hooks-test"
   {
@@ -924,6 +1079,62 @@ pkgs.runCommand "eca-workflow-hooks-test"
   ''
     set -euo pipefail
     ${pkgs.emacs}/bin/emacs --batch -Q -l ${privateChatRegression}
+    ${pkgs.emacs}/bin/emacs --batch -Q -l ${jailRegression}
+
+    gitmcp_input() { jq -n --arg actor "$1" '{agent:$actor}'; }
+    test "$(gitmcp_input version | ${gitMcpApproval}/bin/eca-version-git-mcp-approval | jq -r .approval)" = allow
+    test -z "$(gitmcp_input lead | ${gitMcpApproval}/bin/eca-version-git-mcp-approval)"
+    test -z "$(gitmcp_input solo | ${gitMcpApproval}/bin/eca-version-git-mcp-approval)"
+
+    root_dir="$PWD/jail-root"; mkdir -p "$root_dir"
+    echo ok > "$root_dir/file.txt"
+    ln -s /proc/self/environ "$root_dir/evil-link"
+    standards="$PWD/standards.md"; : > "$standards"
+    session_file="$PWD/session.json"
+    jq -n --arg root "$root_dir" --arg std "$standards" '{schemaVersion:1,roots:[$root],gitDirs:[],reviewStandardsFile:$std}' > "$session_file"
+    export ECA_JAIL_SESSION="$session_file"
+    guard_input() { jq -n --arg tool "$1" --arg path "$2" '{tool:$tool,tool_input:{path:$path}}'; }
+    run_guard() {
+      set +e
+      guard_output=$(printf '%s' "$1" | ${jailPathGuard}/bin/eca-jail-path-guard 2>&1)
+      guard_status=$?
+      set -e
+    }
+
+    run_guard "$(guard_input eca__read_file "$root_dir/file.txt")"
+    test "$guard_status" = 0
+    test -z "$guard_output"
+
+    run_guard "$(guard_input eca__read_file /proc/self/environ)"
+    test "$guard_status" = 2
+
+    run_guard "$(guard_input eca__read_file "$root_dir/evil-link")"
+    test "$guard_status" = 2
+
+    run_guard "$(guard_input eca__read_file relative/path)"
+    test "$guard_status" = 2
+
+    run_guard "$(guard_input eca__read_file /run/eca-jail/x)"
+    test "$guard_status" = 2
+
+    newline_path=$(printf '%s\n%s' "$root_dir" "/tmp/evil")
+    run_guard "$(guard_input eca__read_file "$newline_path")"
+    test "$guard_status" = 2
+
+    tab_path=$(printf '%s\t%s' "$root_dir" "evil")
+    run_guard "$(guard_input eca__read_file "$tab_path")"
+    test "$guard_status" = 2
+
+    run_guard "$(guard_input eca__read_file "$root_dir/sub/../file.txt")"
+    test "$guard_status" = 0
+    test -z "$guard_output"
+
+    (
+      export ECA_JAIL_SESSION="$PWD/missing-session.json"
+      run_guard "$(guard_input eca__read_file "$root_dir/file.txt")"
+      test "$guard_status" = 2
+    )
+
     git_input() { jq -n --arg actor "$1" --arg command "$2" '{agent:$actor,tool_input:{command:$command}}'; }
     git_allow() { result=$(git_input version "$1" | ${gitApproval}/bin/eca-version-git-approval); test "$(printf '%s' "$result" | jq -r .approval)" = allow; }
     git_ask() { test -z "$(git_input "$1" "$2" | ${gitApproval}/bin/eca-version-git-approval)"; }

@@ -1,4 +1,4 @@
-{ runCommand, writeText, writeTextFile, python3Packages, nix-mcp, nix, cacert, coreutils, systemd }:
+{ runCommand, writeText, writeTextFile, python3Packages, nix-mcp, nix, cacert, coreutils, systemd, bash }:
 let
   python = python3Packages.python.withPackages (ps: [ ps.mcp ]);
   fakeNixText = ''
@@ -65,6 +65,10 @@ let
         elif mode == "partial":
             sys.stdout.write('{"partial":')
             return 0
+        elif "print-dev-env" in argv:
+            sys.stdout.write(config.get("devEnv", ""))
+        elif "eval" in argv and "--raw" in argv:
+            sys.stdout.write(config.get("program", ""))
         else:
             sys.stdout.write(config.get("preamble", ""))
             json.dump(config.get("result", {"ok": True}), sys.stdout, separators=(",", ":"))
@@ -76,6 +80,58 @@ let
         raise SystemExit(main())
   '';
   fakeNixSource = writeText "fake_nix.py" fakeNixText;
+  fakeBwrapText = ''
+    import os
+    import sys
+
+
+    def main():
+        argv = sys.argv[1:]
+        binds = {}
+        env = dict(os.environ)
+        chdir = None
+        exec_argv = None
+        index = 0
+        while index < len(argv):
+            token = argv[index]
+            if token == "--ro-bind":
+                binds[argv[index + 2]] = argv[index + 1]
+                index += 3
+            elif token == "--clearenv":
+                # bwrap applies args in order: --clearenv wipes whatever --setenv came
+                # before it; only --setenv entries after it survive. Mirror that here so
+                # tests can catch a --setenv placed on the wrong side of --clearenv.
+                env = {}
+                index += 1
+            elif token == "--setenv":
+                env[argv[index + 1]] = argv[index + 2]
+                index += 3
+            elif token == "--chdir":
+                chdir = argv[index + 1]
+                index += 2
+            elif token == "--":
+                exec_argv = list(argv[index + 1:])
+                break
+            else:
+                index += 1
+        env_sh_src = binds.get("/run/nix-mcp/env.sh")
+        if env_sh_src and chdir:
+            with open(env_sh_src, "rb") as source, open(os.path.join(chdir, ".nix-mcp-env-sh-content"), "wb") as copy:
+                copy.write(source.read())
+        if chdir:
+            os.chdir(chdir)
+        resolved = []
+        for part in exec_argv:
+            for dst, src in binds.items():
+                part = part.replace(dst, src)
+            resolved.append(part)
+        os.execvpe(resolved[0], resolved, env)
+
+
+    if __name__ == "__main__":
+        main()
+  '';
+  fakeBwrapSource = writeText "fake_bwrap.py" fakeBwrapText;
   fakeNix = writeTextFile {
     name = "nix-mcp-test-nix";
     destination = "/bin/nix";
@@ -88,6 +144,7 @@ let
     import asyncio
     import json
     import os
+    import platform
     import shutil
     import signal
     import stat
@@ -126,6 +183,10 @@ let
 
         def records(self):
             return [json.loads(line) for line in (self.p / ".nix-mcp-invocations.jsonl").read_text().splitlines()]
+
+        def devshell_records(self, root):
+            path = Path(root) / ".nix-mcp-devshell-invocations.jsonl"
+            return [json.loads(line) for line in path.read_text().splitlines()]
 
         async def test_all_commands_exact_invocations_and_environment(self):
             root = str(self.p)
@@ -472,6 +533,259 @@ let
             self.assertEqual(self.app.validate("sbt", {"root": str(self.p), "tasks": ["containerTests/test/compile"]})[2], "invalid_arguments")
             self.assertEqual(self.app.validate("sbt", {"root": str(self.p), "tasks": ["server / compile"]})[2], "invalid_arguments")
 
+        def make_jail(self, docker=None):
+            source = Path(__file__).with_name("fake_bwrap.py")
+            bwrap = self.p / "fake-bwrap"
+            bwrap.write_text(f"#!{sys.executable}\n" + source.read_text())
+            bwrap.chmod(bwrap.stat().st_mode | stat.S_IXUSR)
+            args_file = self.p / "jail.args"
+            jail_args = ["--die-with-parent", "--unshare-all"]
+            args_file.write_bytes(b"".join(a.encode() + b"\x00" for a in jail_args))
+            home = str(self.p / "jail-home")
+            bash = os.environ["NIX_MCP_TEST_BASH"]
+            jail = {"bwrap": str(bwrap), "bash": bash, "argsFile": str(args_file), "home": home}
+            if docker is not None:
+                jail["docker"] = {"socketDir": docker}
+            return jail, jail_args, bash, home
+
+        def fake_bin(self):
+            directory = self.p / "fakebin"
+            directory.mkdir(exist_ok=True)
+            recorder = directory / "_record.py"
+            recorder.write_text(
+                "import json, os, sys\n"
+                "from pathlib import Path\n"
+                "name = Path(sys.argv[0]).name\n"
+                "with Path(os.getcwd(), '.nix-mcp-devshell-invocations.jsonl').open('a', encoding='utf-8') as f:\n"
+                "    f.write(json.dumps({'tool': name, 'argv': sys.argv[1:], 'cwd': os.getcwd(), 'environment': dict(os.environ)}) + chr(10))\n"
+            )
+            for name in ("sbtn", "cabal", "npm", "true"):
+                script = directory / name
+                script.write_text(f"#!{sys.executable}\nimport runpy\nrunpy.run_path({str(recorder)!r})\n")
+                script.chmod(script.stat().st_mode | stat.S_IXUSR)
+            return directory
+
+        def jail_prefix(self, app):
+            return [app.nix, "--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true"]
+
+        async def test_jail_mode_develop_sbt_cabal_npm_exact_argv(self):
+            root = str(self.p)
+            (self.p / "package.json").write_text("{}")
+            jail, jail_args, bash, home = self.make_jail()
+            fakebin = self.fake_bin()
+            dev_env = f'export PATH="{fakebin}:$PATH"\n'
+            app = NixMcp({"roots": [root], "jail": jail}, str(self.fake), str(self.cache))
+            cases = (
+                ("develop", {}, ["true"]),
+                ("sbt", {"tasks": ["scalafixAll", "core/test"]}, ["sbtn", "scalafixAll", "core/test"]),
+                ("cabal", {"command": "test", "targets": ["all"]}, ["cabal", "test", "all", "--test-show-details=streaming"]),
+                ("npm", {"command": "ci"}, ["npm", "ci"]),
+            )
+            for tool, extra, cmd in cases:
+                self.config({"devEnv": dev_env})
+                result = await app.execute(tool, {"root": root, **extra})
+                self.assertEqual(result["status"], "ok", (tool, result))
+                argv = result["argv"]
+                self.assertEqual(argv[0], jail["bwrap"])
+                self.assertEqual(argv[1:1 + len(jail_args)], jail_args)
+                i = 1 + len(jail_args)
+                self.assertEqual(argv[i], "--ro-bind")
+                self.assertEqual(argv[i + 2], "/run/nix-mcp/env.sh")
+                self.assertEqual((self.p / ".nix-mcp-env-sh-content").read_text(), dev_env)
+                self.assertEqual(argv[i + 3:], [
+                    "--clearenv", "--setenv", "HOME", home, "--setenv", "TMPDIR", "/tmp",
+                    "--setenv", "LANG", "C.UTF-8", "--setenv", "LC_ALL", "C.UTF-8",
+                    "--setenv", "GIT_TERMINAL_PROMPT", "0", "--setenv", "SSL_CERT_FILE", "__CACERT__",
+                    "--setenv", "NIX_SSL_CERT_FILE", "__CACERT__", "--setenv", "PATH", os.path.dirname(bash),
+                    "--chdir", root, "--", bash, "--noprofile", "--norc", "-c",
+                    'source /run/nix-mcp/env.sh; exec "$@"', "nix-mcp", *cmd,
+                ])
+
+        async def test_jail_mode_run_exact_argv(self):
+            root = str(self.p)
+            jail, jail_args, bash, home = self.make_jail()
+            app = NixMcp({"roots": [root], "jail": jail}, str(self.fake), str(self.cache))
+            emacs_arguments = ["--batch", "--eval", "(progn (require (quote package)) (package-initialize) (require (quote merrinx-config)))", "--load", "/tmp/org-planning-validation.el"]
+            self.config({"program": sys.executable})
+            result = await app.execute("run", {"root": root, "app": "test", "emacsArguments": emacs_arguments})
+            argv = result["argv"]
+            self.assertEqual(argv[0], jail["bwrap"])
+            self.assertEqual(argv[1:1 + len(jail_args)], jail_args)
+            i = 1 + len(jail_args)
+            self.assertEqual(argv[i:], [
+                "--clearenv", "--setenv", "HOME", home, "--setenv", "TMPDIR", "/tmp",
+                "--setenv", "LANG", "C.UTF-8", "--setenv", "PATH", os.path.dirname(bash),
+                "--chdir", root, "--", sys.executable, *emacs_arguments,
+            ])
+
+        async def test_jail_mode_build_runs_outside_without_develop_wrapper(self):
+            root = str(self.p)
+            jail, _, _, _ = self.make_jail()
+            app = NixMcp({"roots": [root], "jail": jail}, str(self.fake), str(self.cache))
+            self.config({"result": {"ok": True}})
+            result = await app.execute("build", {"root": root, "attributes": ["packages.x86_64-linux.nix-mcp"], "devShell": "ci"})
+            self.assertEqual(result["status"], "ok")
+            self.assertNotIn("develop", result["argv"])
+            self.assertEqual(result["argv"], self.jail_prefix(app) + ["build", "--json", "--no-link", "--no-update-lock-file", "--no-write-lock-file", root + "#packages.x86_64-linux.nix-mcp"])
+
+        async def test_jail_mode_step_a_failure_returns_a_argv(self):
+            root = str(self.p)
+            jail, _, _, _ = self.make_jail()
+            app = NixMcp({"roots": [root], "jail": jail}, str(self.fake), str(self.cache))
+            self.config({"mode": "nonzero", "code": 5})
+            result = await app.execute("develop", {"root": root})
+            self.assertEqual(result["status"], "execution_error")
+            self.assertEqual(result["exitCode"], 5)
+            self.assertEqual(result["argv"], self.jail_prefix(app) + ["print-dev-env", "--no-update-lock-file", "--no-write-lock-file", root])
+            self.assertEqual(result["stdout"], {"text": "", "capturedBytes": 0, "discardedBytes": 0, "truncated": False, "encodingValid": True})
+
+        async def test_jail_mode_step_a_failure_suppresses_stdout_and_caps_stderr(self):
+            root = str(self.p)
+            jail, _, _, _ = self.make_jail()
+            app = NixMcp({"roots": [root], "jail": jail}, str(self.fake), str(self.cache))
+            self.config({"mode": "both-flood", "code": 5})
+            result = await app.execute("sbt", {"root": root, "tasks": ["compile"]})
+            # The underlying `nix print-dev-env` emitted 100000 bytes on each stream; a
+            # step A failure must never forward that much stdout to the LLM, and stderr
+            # is capped at LIMIT (not the 32 MiB devenv cap used for a successful capture).
+            self.assertEqual(result["exitCode"], 5)
+            self.assertEqual(result["stdout"], {"text": "", "capturedBytes": 0, "discardedBytes": 100000, "truncated": True, "encodingValid": True})
+            self.assertEqual(result["stderr"]["capturedBytes"], LIMIT)
+            self.assertTrue(result["stderr"]["truncated"])
+            self.assertEqual(result["stderr"]["text"], "y" * LIMIT)
+            self.assertEqual(result["status"], "invalid_output")
+
+        async def test_jail_mode_devenv_over_32mib_is_invalid_output(self):
+            root = str(self.p)
+            jail, _, _, _ = self.make_jail()
+            app = NixMcp({"roots": [root], "jail": jail}, str(self.fake), str(self.cache))
+            self.config({"devEnv": "x" * (32 * 1024 * 1024 + 16)})
+            result = await app.execute("develop", {"root": root})
+            self.assertEqual(result["status"], "invalid_output")
+            self.assertTrue(result["stdout"]["truncated"])
+            self.assertLessEqual(result["stdout"]["capturedBytes"], 32 * 1024 * 1024)
+
+        async def test_jail_mode_run_non_store_program_is_invalid_output(self):
+            root = str(self.p)
+            jail, _, _, _ = self.make_jail()
+            app = NixMcp({"roots": [root], "jail": jail}, str(self.fake), str(self.cache))
+            self.config({"program": "/tmp/not-a-store-path"})
+            emacs_arguments = ["--batch", "--eval", "(progn (require (quote package)) (package-initialize) (require (quote merrinx-config)))", "--load", "/tmp/org-planning-validation.el"]
+            result = await app.execute("run", {"root": root, "app": "test", "emacsArguments": emacs_arguments})
+            self.assertEqual(result["status"], "invalid_output")
+            system = platform.machine() + "-linux"
+            installable = root + "#apps." + system + ".test.program"
+            self.assertEqual(result["argv"], self.jail_prefix(app) + ["eval", "--raw", "--no-update-lock-file", "--no-write-lock-file", installable])
+
+        def test_jail_config_validation(self):
+            root = str(self.p)
+            good_jail, _, _, _ = self.make_jail()
+            bad_utf8_file = self.p / "bad.args"
+            bad_utf8_file.write_bytes(b"\xff\xfe\x00")
+            for broken in (
+                {k: v for k, v in good_jail.items() if k != "bwrap"},
+                {**good_jail, "bwrap": "relative/bwrap"},
+                {**good_jail, "home": "relative/home"},
+                {**good_jail, "argsFile": str(self.p / "missing.args")},
+                {**good_jail, "argsFile": str(bad_utf8_file)},
+                {**good_jail, "extra": "nope"},
+                {**good_jail, "bash": "bad\x01path"},
+            ):
+                with self.assertRaises(ValueError, msg=broken):
+                    NixMcp({"roots": [root], "jail": broken}, str(self.fake), str(self.cache))
+            for docker in ({"socketDir": "relative/socket"}, {"socketDir": "/tmp/socket", "extra": 1}, {}, "/tmp/socket"):
+                with self.assertRaises(ValueError, msg=docker):
+                    NixMcp({"roots": [root], "jail": {**good_jail, "docker": docker}}, str(self.fake), str(self.cache))
+            app = NixMcp({"roots": [root], "jail": {**good_jail, "docker": {"socketDir": "/tmp/docker"}}}, str(self.fake), str(self.cache))
+            self.assertEqual(app.jail["docker"], {"socketDir": "/tmp/docker"})
+            plain = NixMcp({"roots": [root], "jail": good_jail}, str(self.fake), str(self.cache))
+            self.assertIsNone(plain.jail["docker"])
+
+        async def test_jail_docker_delta(self):
+            root = str(self.p)
+            (self.p / "package.json").write_text("{}")
+            socket_dir = str(self.p / "docker-socket")
+            jail, jail_args, bash, home = self.make_jail(docker=socket_dir)
+            plain_jail = {k: v for k, v in jail.items() if k != "docker"}
+            fakebin = self.fake_bin()
+            dev_env = f'export PATH="{fakebin}:$PATH"\n'
+            docker_ro_bind = ["--ro-bind", socket_dir, "/run/eca-jail/docker"]
+            docker_setenv = [
+                "--setenv", "DOCKER_HOST", "unix:///run/eca-jail/docker/docker.sock",
+                "--setenv", "TESTCONTAINERS_RYUK_DISABLED", "true",
+                "--setenv", "TESTCONTAINERS_HOST_OVERRIDE", "127.0.0.1",
+            ]
+
+            def tail(cmd, with_docker):
+                return [
+                    "--clearenv", "--setenv", "HOME", home, "--setenv", "TMPDIR", "/tmp",
+                    "--setenv", "LANG", "C.UTF-8", "--setenv", "LC_ALL", "C.UTF-8",
+                    "--setenv", "GIT_TERMINAL_PROMPT", "0", "--setenv", "SSL_CERT_FILE", "__CACERT__",
+                    "--setenv", "NIX_SSL_CERT_FILE", "__CACERT__",
+                    *(docker_setenv if with_docker else []),
+                    "--setenv", "PATH", os.path.dirname(bash),
+                    "--chdir", root, "--", bash, "--noprofile", "--norc", "-c",
+                    'source /run/nix-mcp/env.sh; exec "$@"', "nix-mcp", *cmd,
+                ]
+
+            for tool, extra, cmd in (
+                ("sbt", {"tasks": ["compile"]}, ["sbtn", "compile"]),
+                ("cabal", {"command": "build", "targets": ["all"]}, ["cabal", "build", "all"]),
+                ("npm", {"command": "ci"}, ["npm", "ci"]),
+            ):
+                app = NixMcp({"roots": [root], "jail": jail}, str(self.fake), str(self.cache))
+                self.config({"devEnv": dev_env})
+                with_docker = await app.execute(tool, {"root": root, **extra})
+                self.assertEqual(with_docker["status"], "ok", (tool, with_docker))
+                argv = with_docker["argv"]
+                self.assertEqual(argv[0], jail["bwrap"])
+                self.assertEqual(argv[1:1 + len(jail_args)], jail_args)
+                i = 1 + len(jail_args)
+                # The docker socket bind must precede --clearenv so it is actually mounted;
+                # the DOCKER_HOST/TESTCONTAINERS_* --setenv pairs must come after --clearenv
+                # (alongside the other --setenv entries) or bwrap wipes them.
+                self.assertEqual(argv[i:i + len(docker_ro_bind)], docker_ro_bind)
+                j = i + len(docker_ro_bind)
+                self.assertEqual(argv[j], "--ro-bind")
+                self.assertEqual(argv[j + 2], "/run/nix-mcp/env.sh")
+                self.assertEqual((self.p / ".nix-mcp-env-sh-content").read_text(), dev_env)
+                self.assertEqual(argv[j + 3:], tail(cmd, True))
+                self.assertLess(argv.index("--clearenv"), argv.index("DOCKER_HOST"))
+
+                devshell = self.devshell_records(root)[-1]
+                self.assertEqual(devshell["environment"]["DOCKER_HOST"], "unix:///run/eca-jail/docker/docker.sock")
+                self.assertEqual(devshell["environment"]["TESTCONTAINERS_RYUK_DISABLED"], "true")
+                self.assertEqual(devshell["environment"]["TESTCONTAINERS_HOST_OVERRIDE"], "127.0.0.1")
+                (self.p / ".nix-mcp-devshell-invocations.jsonl").unlink()
+
+                plain_app = NixMcp({"roots": [root], "jail": plain_jail}, str(self.fake), str(self.cache))
+                self.config({"devEnv": dev_env})
+                without_docker = await plain_app.execute(tool, {"root": root, **extra})
+                self.assertEqual(without_docker["status"], "ok", (tool, without_docker))
+                wargv = without_docker["argv"]
+                self.assertEqual(wargv[0], plain_jail["bwrap"])
+                self.assertEqual(wargv[1:1 + len(jail_args)], jail_args)
+                wi = 1 + len(jail_args)
+                self.assertEqual(wargv[wi], "--ro-bind")
+                self.assertEqual(wargv[wi + 2], "/run/nix-mcp/env.sh")
+                self.assertEqual(wargv[wi + 3:], tail(cmd, False))
+
+                devshell = self.devshell_records(root)[-1]
+                self.assertNotIn("DOCKER_HOST", devshell["environment"])
+                self.assertNotIn("TESTCONTAINERS_RYUK_DISABLED", devshell["environment"])
+                self.assertNotIn("TESTCONTAINERS_HOST_OVERRIDE", devshell["environment"])
+                (self.p / ".nix-mcp-devshell-invocations.jsonl").unlink()
+
+            app = NixMcp({"roots": [root], "jail": jail}, str(self.fake), str(self.cache))
+            self.config({"devEnv": dev_env})
+            develop_result = await app.execute("develop", {"root": root})
+            self.assertNotIn("/run/eca-jail/docker", develop_result["argv"])
+            self.assertNotIn("DOCKER_HOST", develop_result["argv"])
+            self.config({"program": sys.executable})
+            run_result = await app.execute("run", {"root": root, "app": "test", "emacsArguments": ["--batch", "--eval", "(progn (require (quote package)) (package-initialize) (require (quote merrinx-config)))", "--load", "/tmp/org-planning-validation.el"]})
+            self.assertNotIn("/run/eca-jail/docker", run_result["argv"])
+            self.assertNotIn("DOCKER_HOST", run_result["argv"])
+
 
     if __name__ == "__main__":
         unittest.main()
@@ -639,6 +953,7 @@ let
     mkdir -p $out/tests
     cp ${nix-mcp.src}/server.py $out/server.py
     cp ${fakeNixSource} $out/tests/fake_nix.py
+    cp ${fakeBwrapSource} $out/tests/fake_bwrap.py
     cp ${testServerSource} $out/tests/test_server.py
     cp ${testProtocolSource} $out/tests/test_protocol.py
   '';
@@ -656,6 +971,7 @@ runCommand "nix-mcp-check" {
   export NIX_MCP_PRODUCTION_SERVER=${nix-mcp}/bin/nix-mcp
   export NIX_MCP_EXPECTED_NIX=${nix}/bin/nix
   export NIX_MCP_EXPECTED_CACERT=${cacert}/etc/ssl/certs/ca-bundle.crt
+  export NIX_MCP_TEST_BASH=${bash}/bin/bash
   help="$(${nix-mcp}/bin/nix-mcp --help)"
   printf '%s\n' "$help" | grep -F -- '--config CONFIG'
   grep -F '"${systemd}/bin/systemd-run"' ${nix-mcp}/libexec/nix-mcp/server.py

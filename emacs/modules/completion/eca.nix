@@ -255,6 +255,82 @@ Task: ")))
       (let ((this-command #'kill-buffer))
         (mapc #'kill-buffer buffers)))
 
+    (defvar my/eca-jail-launcher nil
+      "Absolute path to eca-jail-launch, or nil when the jail is not managed.")
+
+    (defvar my/eca-jail-bypass nil
+      "Non-nil while `my/eca-unjailed' is starting ECA without the jail.")
+    (put 'my/eca-jail-bypass 'risky-local-variable t)
+
+    (defvar my/eca-unjailed-roots nil
+      "Workspace roots of sessions started unjailed by `my/eca-unjailed'.")
+
+    (defun my/eca-jail-wrap-command (command roots)
+      "Wrap COMMAND to start ECA for ROOTS inside the jail launcher.
+Bypassed only while the default value of `my/eca-jail-bypass' is non-nil."
+      (cond
+       ((null my/eca-jail-launcher) command)
+       ((default-value 'my/eca-jail-bypass)
+        (dolist (root roots)
+          (unless (member root my/eca-unjailed-roots)
+            (push root my/eca-unjailed-roots)))
+        command)
+       (t
+        (when (or (file-remote-p default-directory)
+                  (seq-some #'file-remote-p roots))
+          (user-error "ECA jail does not support remote workspaces"))
+        (with-temp-buffer
+          (let ((status (apply #'call-process my/eca-jail-launcher nil '(t t) nil
+                                "--check"
+                                (mapcan (lambda (r) (list "--root" r)) roots))))
+            (unless (zerop status)
+              (user-error "ECA jail refused to start: %s" (string-trim (buffer-string))))))
+        (append (list my/eca-jail-launcher)
+                (mapcan (lambda (r) (list "--root" r)) roots)
+                (list "--")
+                command))))
+
+    (defun my/eca-unjailed ()
+      "Start ECA for the current project without the jail, once confirmed."
+      (interactive)
+      (when (null my/eca-jail-launcher)
+        (user-error "ECA jail is not enabled"))
+      (require 'eca)
+      (when (eca-session)
+        (user-error "Stop the running ECA session for this project first"))
+      (let ((root (directory-file-name (expand-file-name (funcall eca-find-root-for-buffer-function)))))
+        (if (not (yes-or-no-p (format "Start ECA for %s WITHOUT the jail? Agents get your full access. " root)))
+            (message "ECA unjailed start cancelled")
+          (when (local-variable-p 'my/eca-jail-bypass)
+            (kill-local-variable 'my/eca-jail-bypass))
+          (let ((my/eca-jail-bypass t))
+            (eca))
+          (unless (member root my/eca-unjailed-roots)
+            (message "ECA started jailed; stop it and retry")))))
+
+    (defun my/eca--forget-unjailed (session)
+      "Remove SESSION's workspace folders from `my/eca-unjailed-roots'."
+      (setq my/eca-unjailed-roots
+            (seq-difference my/eca-unjailed-roots (eca--session-workspace-folders session))))
+    (add-hook 'eca-session-deleting-functions #'my/eca--forget-unjailed)
+
+    (defun my/eca-unjailed-p ()
+      "Return non-nil when the ECA session for the current buffer is unjailed."
+      (and my/eca-unjailed-roots
+           (fboundp 'eca-session)
+           (when-let* ((session (eca-session)))
+             (seq-intersection (eca--session-workspace-folders session) my/eca-unjailed-roots))))
+
+    (defconst my/eca-unjailed-mode-line-segment
+      '(:eval (when (my/eca-unjailed-p)
+                (propertize " UNJAILED " 'face 'error))))
+    (add-to-list 'global-mode-string my/eca-unjailed-mode-line-segment)
+    (add-hook 'eca-chat-mode-hook
+              (lambda ()
+                (unless (listp header-line-format)
+                  (setq-local header-line-format (list header-line-format)))
+                (add-to-list 'header-line-format my/eca-unjailed-mode-line-segment)))
+
     (use-package eca
       :ensure t
       :defer t
@@ -267,12 +343,14 @@ Task: ")))
       (eca-chat-focus-on-open t)
       ;; Automatically include repomap context for better code awareness
       (eca-chat-auto-add-repomap t)
+      (eca-process-wrapper-function #'my/eca-jail-wrap-command)
 
       :init
       (with-eval-after-load 'evil-leader
         (evil-leader/set-key
           ;; Session management
           "ee"  'eca                         ; Start ECA session + open chat
+          "eE"  'my/eca-unjailed             ; Start an unjailed ECA session
           "eg"  'my/eca-github-lead-chat     ; New GitHub Lead chat
           "ep"  'my/eca-private-chat         ; New private Anthropic agent chat
           "eb"  'my/eca-combined-chat        ; New combined GitHub/Anthropic agent chat
@@ -301,6 +379,7 @@ Task: ")))
       :config
       ;; Load API keys from .env before ECA spawns its subprocess
       (my/load-env-file (expand-file-name "~/Sources/agentx/azure/.env"))
+      (when my/eca-jail-launcher (setq eca-send-process-id nil))
 
       ;; eca-chat-exit's own cleanup matches "<eca-chat:", but buffers are
       ;; named "<eca-chat[workspace]:...>", so closed chats never get killed.

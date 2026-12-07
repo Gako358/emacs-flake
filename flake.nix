@@ -33,6 +33,7 @@
           bivrost = inputs.bivrost;
           mugge = inputs.mugge;
         };
+        nixosModules.eca-docker-proxy = import ./emacs/eca/docker-mcp/nixos-module.nix;
       };
 
       perSystem =
@@ -93,6 +94,33 @@
             pkgs = pkgs;
             hooks = ecaHooks;
           };
+          ecaJail = pkgs.callPackage ./emacs/eca/jail { };
+          ecaJailCheck = pkgs.callPackage ./emacs/eca/jail/check.nix {
+            eca-jail = ecaJail;
+            agent-bus = agentBus;
+          };
+          gitMcp = pkgs.callPackage ./emacs/eca/git-mcp { };
+          gitMcpCheck = pkgs.callPackage ./emacs/eca/git-mcp/check.nix {
+            git-mcp = gitMcp;
+          };
+          hmModuleTest = import ./emacs/eca/hm-module-test.nix {
+            inherit pkgs;
+            module = import ./emacs {
+              bivrost = inputs.bivrost;
+              mugge = inputs.mugge;
+            };
+          };
+          dockerMcp = pkgs.callPackage ./emacs/eca/docker-mcp { };
+          dockerMcpCheck = pkgs.callPackage ./emacs/eca/docker-mcp/check.nix {
+            docker-mcp = dockerMcp;
+          };
+          dockerMcpVmCheck = pkgs.callPackage ./emacs/eca/docker-mcp/vm-check.nix {
+            docker-mcp = dockerMcp;
+          };
+          metalsGateTest = import ./emacs/tests/metals-gate-test.nix {
+            inherit pkgs;
+            emacs = emacsLib.emacsWithConfig;
+          };
         in
         {
           packages = {
@@ -104,6 +132,9 @@
             nix-mcp = nixMcp;
             gh-mcp = ghMcp;
             agent-bus = agentBus;
+            eca-jail = ecaJail;
+            git-mcp = gitMcp;
+            docker-mcp = dockerMcp;
           };
 
           apps = {
@@ -139,6 +170,12 @@
             nix-mcp = nixMcpCheck;
             gh-mcp = ghMcpCheck;
             agent-bus = agentBusCheck;
+            eca-jail = ecaJailCheck;
+            git-mcp = gitMcpCheck;
+            hm-module = hmModuleTest;
+            docker-mcp = dockerMcpCheck;
+            docker-mcp-vm = dockerMcpVmCheck;
+            metals-gate = metalsGateTest;
           };
         };
     };

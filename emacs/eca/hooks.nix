@@ -52,9 +52,52 @@ let
     [ "$path" = ${pkgs.lib.escapeShellArg file} ] || exit 0
     jq -n '{approval:"allow"}'
   '';
+  gitMcpApproval = mkHook "eca-version-git-mcp-approval" ''
+    input=$(cat)
+    actor=$(jq -r '.agent // ""' <<< "$input")
+    [ "$actor" = version ] || exit 0
+    jq -n '{approval:"allow"}'
+  '';
+  jailPathGuard = mkHook "eca-jail-path-guard" ''
+    input=$(cat)
+    session="''${ECA_JAIL_SESSION:-/run/eca-jail/session.json}"
+    session_json=$(cat "$session" 2>/dev/null) || { echo "eca-jail: path guard could not read session file" >&2; exit 2; }
+    jq -e . >/dev/null 2>&1 <<< "$session_json" || { echo "eca-jail: path guard could not parse session file" >&2; exit 2; }
+    tool=$(jq -r '.tool // ""' <<< "$input")
+    collected=$(jq -c '[.tool_input.path, .tool_input.source, .tool_input.destination, .tool_input.target, .tool_input.file_path, .tool_input.directory] | map(select(type == "string"))' <<< "$input")
+    [ "$(jq -r 'length' <<< "$collected")" -eq 0 ] && exit 0
+    if jq -e 'any(.[]; test("[\u0000-\u001f\u007f]"))' <<< "$collected" > /dev/null; then
+      p=$(jq -r 'first(.[] | select(test("[\u0000-\u001f\u007f]")))' <<< "$collected")
+      echo "eca-jail: $tool path $p is outside the jail" >&2
+      exit 2
+    fi
+    mapfile -d ''' -t paths < <(jq -j '.[] | . + "\u0000"' <<< "$collected")
+    review_file=$(jq -r '.reviewStandardsFile // ""' <<< "$session_json")
+    for p in "''${paths[@]}"; do
+      case "$p" in
+        /*) ;;
+        *) echo "eca-jail: $tool path $p is outside the jail" >&2; exit 2 ;;
+      esac
+      resolved=$(realpath -m -- "$p") || { echo "eca-jail: $tool path $p is outside the jail" >&2; exit 2; }
+      allowed=0
+      while IFS= read -r base; do
+        [ -n "$base" ] || continue
+        case "$resolved" in
+          "$base"|"$base"/*) allowed=1; break ;;
+        esac
+      done < <(jq -r '(.roots // []) + (.gitDirs // []) + ["/tmp", "/nix/store"] | .[]' <<< "$session_json")
+      if [ "$allowed" -eq 0 ] && [ -n "$review_file" ] && [ "$resolved" = "$review_file" ]; then
+        allowed=1
+      fi
+      if [ "$allowed" -eq 0 ]; then
+        echo "eca-jail: $tool path $p is outside the jail" >&2
+        exit 2
+      fi
+    done
+  '';
 in
 {
-  inherit gitApproval gate prReviewApproval reviewStandardsApproval;
+  inherit gitApproval gate prReviewApproval reviewStandardsApproval gitMcpApproval jailPathGuard;
 
   record = mkHook "eca-lead-workflow-record" ''
     input=$(cat)

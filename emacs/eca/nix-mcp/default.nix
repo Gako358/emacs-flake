@@ -11,6 +11,7 @@ let
     import fcntl
     import json
     import os
+    import platform
     import re
     import shutil
     import signal
@@ -40,9 +41,12 @@ let
     }
     CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
     SLICE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\.slice$")
+    STORE_PATH = re.compile(r"^/nix/store/[^/]+/.+")
     TOOLS = ("flake_metadata", "flake_show", "flake_check", "eval", "build", "develop", "run", "sbt", "cabal", "npm")
     HEAVY = frozenset({"flake_check", "build", "develop", "run", "sbt", "cabal", "npm"})
     LIMIT = 65536
+    DEVENV_LIMIT = 32 * 1024 * 1024
+    CACERT = "__CACERT__"
     CLEANUP = 2.0
     SLOT_POLL = 0.5
     MAX_JOBS = 64
@@ -94,6 +98,35 @@ let
             if slice_name is not None and (not systemd_run or not env_bin):
                 raise ValueError("slice requires systemd-run")
             self.scope = [str(systemd_run), "--user", "--scope", "--quiet", "--collect", "--slice=" + slice_name, "--", str(env_bin), "-u", "XDG_RUNTIME_DIR"] if slice_name else []
+            jail = config.get("jail")
+            if jail is None:
+                self.jail = None
+            else:
+                if not isinstance(jail, dict) or set(jail) - {"bwrap", "bash", "argsFile", "home", "docker"} or not {"bwrap", "bash", "argsFile", "home"} <= set(jail):
+                    raise ValueError("invalid jail")
+                bwrap, bash_path, args_file, home = jail["bwrap"], jail["bash"], jail["argsFile"], jail["home"]
+                for value in (bwrap, bash_path, args_file, home):
+                    if not isinstance(value, str) or not Path(value).is_absolute() or CONTROL.search(value):
+                        raise ValueError("invalid jail")
+                try:
+                    raw_args = Path(args_file).read_bytes()
+                except OSError as exc:
+                    raise ValueError("invalid jail") from exc
+                parts = raw_args.split(b"\x00")
+                if parts and parts[-1] == b"":
+                    parts = parts[:-1]
+                try:
+                    jail_args = [part.decode("utf-8") for part in parts]
+                except UnicodeDecodeError as exc:
+                    raise ValueError("invalid jail") from exc
+                docker = jail.get("docker")
+                if docker is not None:
+                    if not isinstance(docker, dict) or set(docker) != {"socketDir"}:
+                        raise ValueError("invalid jail")
+                    socket_dir = docker["socketDir"]
+                    if not isinstance(socket_dir, str) or not Path(socket_dir).is_absolute() or CONTROL.search(socket_dir):
+                        raise ValueError("invalid jail")
+                self.jail = {"bwrap": bwrap, "bash": bash_path, "args": jail_args, "home": home, "docker": docker}
 
         def schema(self, tool: str) -> dict[str, Any]:
             if self.parents:
@@ -245,14 +278,14 @@ let
             return root, tuple(attrs), error
 
         @staticmethod
-        async def _drain(stream):
+        async def _drain(stream, limit=LIMIT):
             data = bytearray()
             discarded = 0
             while True:
                 chunk = await stream.read(8192)
                 if not chunk:
                     break
-                room = max(0, LIMIT - len(data))
+                room = max(0, limit - len(data))
                 data.extend(chunk[:room])
                 discarded += max(0, len(chunk) - room)
             raw = bytes(data)
@@ -316,6 +349,35 @@ let
                         raise
                 await asyncio.sleep(SLOT_POLL)
 
+        async def _run(self, argv, env, cwd, timeout, stdout_limit=LIMIT, stderr_limit=LIMIT):
+            process = await asyncio.create_subprocess_exec(*argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
+            tasks = [asyncio.create_task(self._drain(process.stdout, stdout_limit)), asyncio.create_task(self._drain(process.stderr, stderr_limit))]
+            try:
+                timed_out = False
+                try:
+                    await asyncio.wait_for(asyncio.shield(process.wait()), timeout)
+                except asyncio.TimeoutError:
+                    timed_out = True
+                except asyncio.CancelledError:
+                    await self._cleanup(process, tasks)
+                    raise
+                finally:
+                    try:
+                        await self._cleanup(process, tasks)
+                    except Exception:
+                        if not timed_out:
+                            raise
+                results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), CLEANUP)
+                blank = {"text": "", "capturedBytes": 0, "discardedBytes": 0, "truncated": False, "encodingValid": True}
+                out, err = [value if isinstance(value, dict) else blank for value in results]
+                return timed_out, process.returncode, out, err
+            except asyncio.CancelledError:
+                await self._cleanup(process, tasks)
+                raise
+            except Exception:
+                await self._cleanup(process, tasks)
+                raise
+
         async def execute(self, tool, args):
             started = time.monotonic()
             root, attrs, invalid = self.validate(tool, args)
@@ -324,8 +386,6 @@ let
             timeout = args.get("timeoutSeconds", {"flake_metadata": 30, "flake_show": 60, "flake_check": 600, "eval": 60, "build": 600, "develop": 60, "run": 600, "sbt": 600, "cabal": 600, "npm": 600}[tool])
             lock = self.locks.setdefault(root, asyncio.Lock())
             await lock.acquire()
-            process = None
-            tasks = []
             temp = None
             slot = None
             try:
@@ -334,22 +394,6 @@ let
                 prefix = [self.nix, "--option", "pure-eval", "true", "--option", "accept-flake-config", "false", "--option", "use-registries", "false", "--option", "allow-import-from-derivation", "true", "--option", "sandbox", "true"]
                 locks = ["--no-update-lock-file", "--no-write-lock-file"]
                 target = root + ("#" + args["devShell"] if args.get("devShell") else "")
-                if tool == "flake_metadata": argv = prefix + ["flake", "metadata", "--json"] + locks + [root]
-                elif tool == "flake_show": argv = prefix + ["flake", "show", "--json"] + locks + [root]
-                elif tool == "flake_check": argv = prefix + ["flake", "check", "--keep-going"] + locks + [root]
-                elif tool == "eval": argv = prefix + ["eval", "--json"] + locks + [root + "#" + attrs[0]]
-                elif tool == "build": argv = prefix + ["develop"] + locks + [target, "--command"] + prefix + ["build", "--json", "--no-link"] + locks + [root + "#" + a for a in attrs]
-                elif tool == "develop": argv = prefix + ["develop"] + locks + [target, "--command", "true"]
-                elif tool == "run": argv = prefix + ["run"] + locks + [root + "#" + args["app"], "--", *args["emacsArguments"]]
-                elif tool == "cabal":
-                    project = ["--project-dir=" + args["projectDir"]] if args.get("projectDir") is not None else []
-                    details = ["--test-show-details=streaming"] if args["command"] == "test" else []
-                    argv = prefix + ["develop"] + locks + [target, "--command", "cabal", *project, args["command"], *attrs, *details]
-                elif tool == "npm":
-                    # Shell hooks of the dev shell run at the flake root; only npm moves into the package.
-                    chdir = ["env", "--chdir=" + args["projectDir"]] if args.get("projectDir") is not None else []
-                    argv = prefix + ["develop"] + locks + [target, "--command", *chdir, "npm", *NPM_COMMANDS[args["command"]], *attrs]
-                else: argv = prefix + ["develop"] + locks + [target, "--command", "sbtn", *attrs]
                 temp = tempfile.mkdtemp(prefix="nix-mcp-")
                 env = {"PATH": os.path.dirname(self.nix), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "GIT_TERMINAL_PROMPT": "0"}
                 self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -357,31 +401,91 @@ let
                 env["XDG_CACHE_HOME"] = str(self.home / ".cache")
                 for key in ("TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "NIX_USER_CONF_FILES"):
                     env[key] = temp
-                env["NIX_SSL_CERT_FILE"] = "__CACERT__"
-                if self.scope:
-                    if "XDG_RUNTIME_DIR" in os.environ:
-                        env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
-                    argv = self.scope + argv
-                process = await asyncio.create_subprocess_exec(*argv, cwd=root, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
-                tasks = [asyncio.create_task(self._drain(process.stdout)), asyncio.create_task(self._drain(process.stderr))]
-                status = "ok"
-                try:
-                    await asyncio.wait_for(asyncio.shield(process.wait()), timeout)
-                except asyncio.TimeoutError:
-                    status = "timeout"
-                except asyncio.CancelledError:
-                    await self._cleanup(process, tasks)
-                    raise
-                finally:
-                    try:
-                        await self._cleanup(process, tasks)
-                    except Exception:
-                        if status != "timeout":
-                            raise
-                results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), CLEANUP)
-                blank = {"text": "", "capturedBytes": 0, "discardedBytes": 0, "truncated": False, "encodingValid": True}
-                out, err = [value if isinstance(value, dict) else blank for value in results]
-                code = process.returncode
+                env["NIX_SSL_CERT_FILE"] = CACERT
+                if self.scope and "XDG_RUNTIME_DIR" in os.environ:
+                    env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
+
+                def scoped(spawn_argv):
+                    return self.scope + spawn_argv if self.scope else spawn_argv
+
+                def fail(status, step_argv, code, out, err):
+                    return self.envelope(tool, root, attrs, status, step_argv, code, int((time.monotonic() - started) * 1000), out, err, False, None, {"message": status})
+
+                jailed = self.jail is not None and tool in {"build", "develop", "sbt", "cabal", "npm", "run"}
+                if jailed:
+                    deadline = started + timeout
+
+                    def remaining():
+                        return max(0.0, deadline - time.monotonic())
+
+                    if tool == "build":
+                        argv = scoped(prefix + ["build", "--json", "--no-link"] + locks + [root + "#" + a for a in attrs])
+                    elif tool == "run":
+                        system = platform.machine() + "-linux"
+                        installable = root + "#apps." + system + "." + args["app"] + ".program"
+                        a1 = scoped(prefix + ["build", "--no-link"] + locks + [installable])
+                        timed_out, code, out, err = await self._run(a1, env, root, remaining())
+                        if timed_out: return fail("timeout", a1, None, out, err)
+                        if out["truncated"] or err["truncated"]: return fail("invalid_output", a1, code, out, err)
+                        if code != 0: return fail("execution_error", a1, code, out, err)
+                        if not out["encodingValid"] or not err["encodingValid"]: return fail("invalid_output", a1, code, out, err)
+                        a2 = scoped(prefix + ["eval", "--raw"] + locks + [installable])
+                        timed_out, code, out, err = await self._run(a2, env, root, remaining())
+                        if timed_out: return fail("timeout", a2, None, out, err)
+                        if out["truncated"] or err["truncated"]: return fail("invalid_output", a2, code, out, err)
+                        if code != 0: return fail("execution_error", a2, code, out, err)
+                        program = out["text"].rstrip("\n")
+                        if not out["encodingValid"] or not STORE_PATH.fullmatch(program): return fail("invalid_output", a2, code, out, err)
+                        argv = scoped([self.jail["bwrap"], *self.jail["args"], "--clearenv", "--setenv", "HOME", self.jail["home"], "--setenv", "TMPDIR", "/tmp", "--setenv", "LANG", "C.UTF-8", "--setenv", "PATH", os.path.dirname(self.jail["bash"]), "--chdir", root, "--", program, *args["emacsArguments"]])
+                        timeout = remaining()
+                    else:
+                        def suppressed(blob):
+                            discarded = blob["capturedBytes"] + blob["discardedBytes"]
+                            return {"text": "", "capturedBytes": 0, "discardedBytes": discarded, "truncated": discarded > 0, "encodingValid": True}
+
+                        a = scoped(prefix + ["print-dev-env"] + locks + [target])
+                        timed_out, code, out, err = await self._run(a, env, root, remaining(), DEVENV_LIMIT, LIMIT)
+                        if timed_out: return fail("timeout", a, None, suppressed(out), err)
+                        if out["truncated"] or err["truncated"]: return fail("invalid_output", a, code, suppressed(out), err)
+                        if code != 0: return fail("execution_error", a, code, suppressed(out), err)
+                        if not out["encodingValid"] or not err["encodingValid"]: return fail("invalid_output", a, code, suppressed(out), err)
+                        env_sh = str(Path(temp, "env.sh"))
+                        Path(env_sh).write_text(out["text"])
+                        if tool == "develop": cmd = ["true"]
+                        elif tool == "sbt": cmd = ["sbtn", *attrs]
+                        elif tool == "cabal":
+                            project = ["--project-dir=" + args["projectDir"]] if args.get("projectDir") is not None else []
+                            details = ["--test-show-details=streaming"] if args["command"] == "test" else []
+                            cmd = ["cabal", *project, args["command"], *attrs, *details]
+                        else:
+                            chdir = ["env", "--chdir=" + args["projectDir"]] if args.get("projectDir") is not None else []
+                            cmd = [*chdir, "npm", *NPM_COMMANDS[args["command"]], *attrs]
+                        docker = self.jail["docker"]
+                        docker_active = docker is not None and tool != "develop"
+                        docker_ro_bind = ["--ro-bind", docker["socketDir"], "/run/eca-jail/docker"] if docker_active else []
+                        docker_setenv = ["--setenv", "DOCKER_HOST", "unix:///run/eca-jail/docker/docker.sock", "--setenv", "TESTCONTAINERS_RYUK_DISABLED", "true", "--setenv", "TESTCONTAINERS_HOST_OVERRIDE", "127.0.0.1"] if docker_active else []
+                        argv = scoped([self.jail["bwrap"], *self.jail["args"], *docker_ro_bind, "--ro-bind", env_sh, "/run/nix-mcp/env.sh", "--clearenv", "--setenv", "HOME", self.jail["home"], "--setenv", "TMPDIR", "/tmp", "--setenv", "LANG", "C.UTF-8", "--setenv", "LC_ALL", "C.UTF-8", "--setenv", "GIT_TERMINAL_PROMPT", "0", "--setenv", "SSL_CERT_FILE", CACERT, "--setenv", "NIX_SSL_CERT_FILE", CACERT, *docker_setenv, "--setenv", "PATH", os.path.dirname(self.jail["bash"]), "--chdir", root, "--", self.jail["bash"], "--noprofile", "--norc", "-c", 'source /run/nix-mcp/env.sh; exec "$@"', "nix-mcp", *cmd])
+                        timeout = remaining()
+                else:
+                    if tool == "flake_metadata": argv = prefix + ["flake", "metadata", "--json"] + locks + [root]
+                    elif tool == "flake_show": argv = prefix + ["flake", "show", "--json"] + locks + [root]
+                    elif tool == "flake_check": argv = prefix + ["flake", "check", "--keep-going"] + locks + [root]
+                    elif tool == "eval": argv = prefix + ["eval", "--json"] + locks + [root + "#" + attrs[0]]
+                    elif tool == "build": argv = prefix + ["develop"] + locks + [target, "--command"] + prefix + ["build", "--json", "--no-link"] + locks + [root + "#" + a for a in attrs]
+                    elif tool == "develop": argv = prefix + ["develop"] + locks + [target, "--command", "true"]
+                    elif tool == "run": argv = prefix + ["run"] + locks + [root + "#" + args["app"], "--", *args["emacsArguments"]]
+                    elif tool == "cabal":
+                        project = ["--project-dir=" + args["projectDir"]] if args.get("projectDir") is not None else []
+                        details = ["--test-show-details=streaming"] if args["command"] == "test" else []
+                        argv = prefix + ["develop"] + locks + [target, "--command", "cabal", *project, args["command"], *attrs, *details]
+                    elif tool == "npm":
+                        # Shell hooks of the dev shell run at the flake root; only npm moves into the package.
+                        chdir = ["env", "--chdir=" + args["projectDir"]] if args.get("projectDir") is not None else []
+                        argv = prefix + ["develop"] + locks + [target, "--command", *chdir, "npm", *NPM_COMMANDS[args["command"]], *attrs]
+                    else: argv = prefix + ["develop"] + locks + [target, "--command", "sbtn", *attrs]
+                    argv = scoped(argv)
+                timed_out, code, out, err = await self._run(argv, env, root, timeout)
+                status = "timeout" if timed_out else "ok"
                 if status == "ok" and code != 0: status = "execution_error"
                 elif status == "ok" and (out["truncated"] or err["truncated"]): status = "truncated"
                 elif status == "ok" and (not out["encodingValid"] or not err["encodingValid"]): status = "invalid_output"
@@ -396,12 +500,8 @@ let
                         except json.JSONDecodeError: status = "invalid_output"
                 return self.envelope(tool, root, attrs, status, argv, code, int((time.monotonic() - started) * 1000), out, err, parsed, data, None if status == "ok" else {"message": status})
             except asyncio.CancelledError:
-                if process is not None:
-                    await self._cleanup(process, tasks)
                 raise
             except Exception as exc:
-                if process is not None:
-                    await self._cleanup(process, tasks)
                 return self.envelope(tool, root, attrs, "execution_error", duration=int((time.monotonic() - started) * 1000), error={"message": str(exc)})
             finally:
                 if temp: shutil.rmtree(temp, ignore_errors=True)
@@ -430,7 +530,7 @@ let
         parser.add_argument("--config", required=True)
         ns = parser.parse_args()
         with open(ns.config, encoding="utf-8") as f: config = json.load(f)
-        if not {"roots"} <= set(config) <= {"roots", "rootParents", "maxConcurrentJobs", "slice"} or not config["roots"]:
+        if not {"roots"} <= set(config) <= {"roots", "rootParents", "maxConcurrentJobs", "slice", "jail"} or not config["roots"]:
             raise SystemExit("invalid config")
         for key in ("roots", "rootParents"):
             values = config.get(key, [])
