@@ -280,6 +280,18 @@ let
                   return r.returncode == 0, r.stdout + r.stderr
               check(f, "worktree-git-status", worktree_git_status)
 
+              def bin_sh_git_hook():
+                  r = shell(
+                      "set -e; mkdir -p /tmp/sh-hooks; "
+                      "printf '#!/bin/sh\\ntouch /tmp/sh-hook-ran\\n' > /tmp/sh-hooks/pre-commit; "
+                      "chmod +x /tmp/sh-hooks/pre-commit; "
+                      "cd /home/alice/project; "
+                      "git -c core.hooksPath=/tmp/sh-hooks commit -q --allow-empty -m bin-sh-hook; "
+                      "test -e /tmp/sh-hook-ran"
+                  )
+                  return r.returncode == 0, r.stdout + r.stderr
+              check(f, "bin-sh-git-hook-inner", bin_sh_git_hook)
+
           sys.exit(0)
 
 
@@ -583,6 +595,7 @@ let
     "tmp-shared-outer-inner"
     "abstract-socket-connect-blocked"
     "worktree-git-status"
+    "bin-sh-git-hook-inner"
   ];
 in
 testers.runNixOSTest {

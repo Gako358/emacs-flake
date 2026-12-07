@@ -264,6 +264,7 @@ let
         for e in /etc/passwd /etc/group /etc/hosts /etc/resolv.conf /etc/nsswitch.conf /etc/localtime /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt; do
           emit "$f" --ro-bind-try "$e" "$e"
         done
+        emit "$f" --symlink "${bash}/bin/sh" /bin/sh
       }
 
       emit_gitro() {
