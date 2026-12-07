@@ -224,9 +224,11 @@ let
         done
       }
 
+      base_bwrap_args=(--unshare-all --share-net --die-with-parent --new-session --ro-bind /nix/store /nix/store --proc /proc --dev /dev)
+
       emit_base_etc() {
         f=$1
-        emit "$f" --unshare-all --share-net --die-with-parent --new-session --ro-bind /nix/store /nix/store --proc /proc --dev /dev
+        emit "$f" "''${base_bwrap_args[@]}"
         for e in /etc/passwd /etc/group /etc/hosts /etc/resolv.conf /etc/nsswitch.conf /etc/localtime /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt; do
           emit "$f" --ro-bind-try "$e" "$e"
         done
@@ -397,10 +399,12 @@ let
       esac
 
       if [ "$CHECK" -eq 1 ]; then
-        if ! out=$("${bwrapBin}" --ro-bind / / --unshare-all --die-with-parent -- true 2>&1 >/dev/null); then
+        # Nested bwrap needs a writable procfs to set up its UID/GID maps.
+        probe_args=("''${base_bwrap_args[@]}" --tmpfs /tmp --chdir /tmp)
+        if ! out=$("${bwrapBin}" "''${probe_args[@]}" -- "${coreutils}/bin/true" 2>&1 >/dev/null); then
           die4 "bubblewrap failed: $out"
         fi
-        if ! out=$("${bwrapBin}" --ro-bind / / --unshare-all --die-with-parent -- "${bwrapBin}" --ro-bind / / --unshare-all --die-with-parent -- true 2>&1 >/dev/null); then
+        if ! out=$("${bwrapBin}" "''${probe_args[@]}" -- "${bwrapBin}" "''${probe_args[@]}" -- "${coreutils}/bin/true" 2>&1 >/dev/null); then
           die4 "nested bubblewrap failed: $out"
         fi
         "${scopeBin}" true >/dev/null || exit 4

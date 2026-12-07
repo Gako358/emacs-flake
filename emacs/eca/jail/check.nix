@@ -793,6 +793,15 @@ testers.runNixOSTest {
 
     phase("root-check: symlinked .git/config", check_config_symlink)
 
+    phase(
+        "preflight: nested bubblewrap on a valid project",
+        lambda: machine.succeed(
+            as_alice(
+                "XDG_RUNTIME_DIR=/run/user/1000 ${launcher} --config ${configMain} --check --root /home/alice/project"
+            )
+        ),
+    )
+
     def main_flow():
         code, out = machine.execute(
             as_alice(

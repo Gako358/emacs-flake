@@ -261,7 +261,9 @@ a user-error message) if:
 - any root lacks a regular ~flake.nix~ (symlinks are refused);
 - a root's ~.git~ or its ~config~, ~hooks~ or ~config.worktree~ is a symlink, or ~.git~ is an invalid linked worktree;
 - ~jail.cacheDir~ lies inside a root, or ~XDG_RUNTIME_DIR~ is unset or unsafe;
-- bubblewrap or nested bubblewrap is unavailable;
+- bubblewrap or nested bubblewrap is unavailable (the preflight uses a
+  fresh ~/proc~, as the jail does, so nested bubblewrap can set up its
+  UID/GID maps);
 - Landlock abstract unix socket scoping (ABI 6) is unavailable.
 
 The launcher evaluates the first root's default devShell with a pure
