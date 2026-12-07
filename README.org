@@ -50,11 +50,18 @@ typescript / vue tooling) interpolate them directly in their elisp.
 #+begin_src text
 homeModules.emacs            # the reusable home-manager module (import this)
 homeModules.default          # alias of the above
+nixosModules.eca-docker-proxy # NixOS module for the Docker filtering proxy
 
 packages.<system>.emacs          # the fully configured Emacs (binary + config)
 packages.<system>.default        # alias of the above
 packages.<system>.config         # the assembled config.el (for inspection)
 packages.<system>.config-compiled # the native + byte compiled config package
+packages.<system>.eca-jail       # the per-project jail launcher and helpers
+packages.<system>.nix-mcp        # the Nix MCP server
+packages.<system>.gh-mcp         # the GitHub MCP server
+packages.<system>.git-mcp        # the Git MCP server (fetch/push only)
+packages.<system>.docker-mcp     # the Docker MCP server and proxy
+packages.<system>.agent-bus      # the inter-agent message bus
 
 apps.<system>.default        # `nix run` — launch Emacs in a sandboxed HOME
 apps.<system>.test           # same as default
@@ -63,6 +70,16 @@ devShells.<system>.default   # configured Emacs + all external tools on PATH
 
 checks.<system>.emacs            # builds everything (packages + custom builds)
 checks.<system>.config-compiles  # native + byte compiles the assembled config
+checks.<system>.eca-jail         # ECA jail launcher integration test (NixOS VM)
+checks.<system>.git-mcp          # Git MCP server integration test
+checks.<system>.hm-module        # home-manager module evaluation test
+checks.<system>.docker-mcp       # Docker MCP server unit tests
+checks.<system>.docker-mcp-vm    # Docker MCP proxy integration test (NixOS VM)
+checks.<system>.metals-gate      # Metals build approval gate unit tests
+checks.<system>.workflow-hooks   # lead workflow hook integration tests
+checks.<system>.nix-mcp          # Nix MCP server tests
+checks.<system>.gh-mcp           # GitHub MCP server tests
+checks.<system>.agent-bus        # agent-bus MCP server tests
 #+end_src
 
 * Testing it in a dev environment
@@ -153,6 +170,26 @@ If you don't use the dendritic layout, just add
 ~inputs.emacs-flake.homeModules.emacs~ to your home-manager ~imports~ and set
 ~programs.merrinx-emacs.enable = true;~ directly.
 
+** ECA configuration example
+
+Configure Nix MCP (allowed flake roots and parent directories), GitHub MCP
+(allowed repository owners), and optionally Docker MCP:
+
+#+begin_src nix
+programs.merrinx-emacs.eca = {
+  nixMcp = {
+    enable = true;
+    roots = [ "/home/user/Projects/my-flake" ];
+    rootParents = [ "/home/user/Projects" ];
+  };
+  ghMcp = {
+    enable = true;
+    owners = [ "my-github-user" ];
+  };
+  dockerMcp.enable = true;  # requires NixOS services.eca-docker-proxy.enable
+};
+#+end_src
+
 * Module options
 
 All options live under ~programs.merrinx-emacs~:
@@ -160,7 +197,7 @@ All options live under ~programs.merrinx-emacs~:
 | Option          | Type    | Default     | Description                                              |
 |-----------------+---------+-------------+----------------------------------------------------------|
 | ~enable~        | bool    | ~false~     | Enable the Emacs editor, server and client.              |
-| ~package~       | package | ~emacs30~   | Base Emacs package to build the configuration on.        |
+| ~package~       | package | ~emacs31~   | Base Emacs package to build the configuration on.        |
 | ~defaultEditor~ | bool    | ~true~      | Set the Emacs client as ~$EDITOR~.                       |
 | ~persistence~   | bool    | ~true~      | Register impermanence dirs (ECA cache, Copilot config).  |
 
@@ -170,6 +207,177 @@ When enabled the module configures:
 - ~services.emacs~ — socket-activated daemon with client integration,
 - ~systemd.user.services.emacs~ — daemon ~PATH~ carrying all language tooling,
 - an ~ec~ wrapper around ~emacsclient~ that prepends that same ~PATH~.
+
+ECA jail options (all under ~programs.merrinx-emacs.eca~):
+
+| Option                       | Default                     | Description                                                                                |
+|------------------------------+-----------------------------+--------------------------------------------------------------------------------------------|
+| ~jail.enable~                | ~true~                      | Run ECA sessions in a per-project bubblewrap jail; only when ~eca.settings~ is not ~null~. |
+| ~jail.cacheDir~              | ~${xdg.cacheHome}/eca-jail~ | Absolute directory for per-project jailed ECA state.                                       |
+| ~jail.package~               | (bundled)                   | The ECA jail launcher, inner wrapper and Landlock helper.                                  |
+| ~gitMcp.enable~              | (follows ~ghMcp.enable~)    | Run git MCP server for fetch/push against GitHub remotes (jail only).                      |
+| ~gitMcp.owners~              | (follows ~ghMcp.owners~)    | GitHub owners whose remotes the git MCP server may access.                                 |
+| ~dockerMcp.enable~           | ~false~                     | Run Docker MCP server for test containers in jailed jobs (requires the jail).              |
+| ~dockerMcp.upstream~         | system proxy socket         | Socket the session proxy forwards to (~/run/eca-docker-proxy/docker.sock~).                |
+| ~dockerMcp.allowHostNetwork~ | ~true~                      | Allow containers to use host networking with caps dropped.                                 |
+
+NixOS options for the Docker filtering proxy (under ~services.eca-docker-proxy~):
+
+| Option    | Default   | Description                                         |
+|-----------+-----------+-----------------------------------------------------|
+| ~enable~  | ~false~   | Enable the system Docker proxy for jailed sessions. |
+| ~package~ | (bundled) | The docker-mcp proxy package.                       |
+| ~users~   | ~[]~      | Users allowed to access the proxy socket.           |
+
+* ECA project jail
+
+** Overview
+
+Every ECA session started from Emacs (~SPC e e~) runs inside bubblewrap,
+confined to the workspace roots of the current project. Shell commands
+(~eca__shell_command~) run in a second, nested jail. Host services the jail
+does not expose (the Nix daemon, GitHub credentials, Docker) are reached
+through MCP servers running outside the jail, scoped to the session. The
+network itself is not filtered.
+
+#+begin_src
+Emacs
+  ↓ SPC e e
+eca-jail-launch (outer bubblewrap)
+  ├─ ECA server (read/write workspace roots, per-project $HOME)
+  │   ├─ Shell commands (inner nested bubblewrap, scrubbed environment)
+  │   └─ MCP server bridges to: nix, gh, git, docker, bus
+  │       (all outside the jail, session-scoped)
+  └─ Landlock abstract unix socket scoping (ABI 6)
+#+end_src
+
+** Starting a session
+
+~eca-jail-launch~ is called from ~SPC e e~. It refuses to start (Emacs shows
+a user-error message) if:
+
+- a root is not its canonical path, or is not strictly below ~$HOME~, or is
+  inside a dot-directory of ~$HOME~;
+- any root lacks a regular ~flake.nix~ (symlinks are refused);
+- a root's ~.git~ or its ~config~, ~hooks~ or ~config.worktree~ is a symlink, or ~.git~ is an invalid linked worktree;
+- ~jail.cacheDir~ lies inside a root, or ~XDG_RUNTIME_DIR~ is unset or unsafe;
+- bubblewrap or nested bubblewrap is unavailable;
+- Landlock abstract unix socket scoping (ABI 6) is unavailable.
+
+The launcher evaluates the first root's default devShell with a pure
+~nix print-dev-env~; ~.envrc~ is not used. If that fails, it warns and
+continues with a base environment.
+
+** What the agent can see
+
+The outer jail (ECA server):
+
+- ~/nix/store~ and a minimal ~/etc~, read-only;
+- each workspace root, read-write;
+- a per-project ~$HOME~ under the cache dir (~jail.cacheDir~), so logins
+  happen once per project;
+- ~~/.config/eca~ read-only, with the jailed ~config.json~ and ~AGENTS.md~;
+- a per-session ~/tmp~.
+
+Git:
+
+- ~config~, ~hooks/~, ~config.worktree~ and a linked worktree's ~.git~ file
+  are read-only. Use ~git__fetch~ and ~git__push~ instead of ~git pull~.
+- The review-standards file (if configured) stays writable for
+  ~version~-agent edits.
+
+Not mounted:
+
+- the Nix daemon socket (~/nix/var/nix/daemon-socket~);
+- ~/run/docker.sock~ or other host Docker sockets;
+- SSH agent, DBus and X11 / Wayland display sockets.
+
+The network is shared with the host and not filtered.
+
+Shell commands (~eca__shell_command~, ~eca__git~) run in the inner jail with:
+
+- a scrubbed environment: no API keys, no MCP sockets;
+- a separate inner ~$HOME~;
+- the dev-shell environment;
+- limited tools (bash, coreutils, git, grep, sed, tar, etc.).
+
+A path-guard hook denies file and editor tools (~eca__read_file~,
+~eca__write_file~, etc.) on paths outside the jail, including symlinks.
+
+** MCP servers outside the jail
+
+Each MCP server runs outside the jail in its own process, accessed by the
+session through unix socket bridges in ~/run/eca-jail/mcp~ and
+session-scoped:
+
+- ~nix~: ~develop~, ~sbt~, ~cabal~, ~npm~ and ~run~ execute jailed without the Nix daemon; ~build~, ~flake_check~, ~eval~ and the other read-only tools run outside, and ~build~ ignores ~devShell~. Only session roots allowed by ~nixMcp.roots~ / ~rootParents~ are exposed.
+- ~gh~: GitHub issues, PRs and Projects.
+- ~bus~: inter-agent message bus for concurrent subagents.
+- ~git~: only ~fetch~ and ~push~, against GitHub remotes of ~gitMcp.owners~;
+  repository hooks and config commands never run; ~git__push~ is auto-approved
+  only for the ~version~ agent.
+- ~docker~: when enabled (see below), only session containers are visible.
+
+** Working in a jailed session
+
+Limitations and workarounds:
+
+- Use ~git__fetch~ plus a local rebase or merge instead of ~git pull~.
+- Use ~git__push~ with ~setUpstream~ / ~forceWithLease~ instead of ~git push~.
+- Create branches with ~--no-track~, because ~.git/config~ is read-only.
+- Workspace folders added after start need a session restart.
+- Remote (TRAMP) workspaces are refused.
+
+** Unjailed session
+
+~SPC e E~ (~M-x my/eca-unjailed~) asks for confirmation, then starts one
+session for the current project without the jail. It shows ~UNJAILED~ in the
+chat header line and the mode line. The next ~SPC e e~ is jailed again.
+Project files (~.dir-locals.el~) and agents cannot trigger unjailed starts.
+
+** Docker for tests (Testcontainers)
+
+Enable on the NixOS side:
+
+#+begin_src nix
+imports = [ inputs.emacs-flake.nixosModules.eca-docker-proxy ];
+services.eca-docker-proxy = { enable = true; users = [ "<user>" ]; };
+#+end_src
+
+Requires ~virtualisation.docker.enable~. Then set ~programs.merrinx-emacs.eca.dockerMcp.enable = true;~. Docker is only active in sessions where Nix MCP covers a workspace root and the proxy socket is writable; otherwise the launcher warns and the ~docker__*~ tools are absent.
+
+The system proxy runs as its own user in the ~docker~ group and serves
+~/run/eca-docker-proxy/docker.sock~ to the ~eca-docker~ group. Each session
+starts its own filtering proxy.
+
+~nix__sbt~, ~nix__cabal~ and ~nix__npm~ jobs get:
+
+- ~DOCKER_HOST~ (session socket),
+- ~TESTCONTAINERS_RYUK_DISABLED=true~,
+- ~TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1~.
+
+Shell commands get no Docker access.
+
+The session proxy refuses host bind mounts, privileged mode, added
+capabilities, devices and host PID/UTS/user namespaces. Published ports bind
+to ~127.0.0.1~. Host networking is allowed, with ~NET_RAW~, ~NET_ADMIN~ and
+~NET_BIND_SERVICE~ dropped.
+
+The Docker tools (~docker__ps~, ~docker__logs~, ~docker__rm~) see only the
+session's containers. Everything the session created is removed when it ends.
+
+** Metals build approval
+
+Before Metals starts (~M-x lsp~ in a Scala project), Emacs asks you to
+approve the project's build files: show changes, approve, or cancel. It asks
+again when they change. Approvals are stored in
+~~/.local/state/merrinx-emacs/metals-gate.eld~. ~metals.autoImportBuilds~ is
+~"off"~.
+
+** Host requirements
+
+- Unprivileged user namespaces enabled.
+- Kernel with Landlock scoped abstract unix sockets (Landlock ABI 6).
 
 * Updating the configuration
 
