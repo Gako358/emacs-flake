@@ -1,22 +1,23 @@
-{ lib
-, writeShellApplication
-, writeCBin
-, symlinkJoin
-, bubblewrap
-, socat
-, jq
-, coreutils
-, util-linux
-, git
-, bash
-, findutils
-, gnugrep
-, gnused
-, gawk
-, diffutils
-, gnutar
-, gzip
-, ripgrep
+{
+  lib,
+  writeShellApplication,
+  writeCBin,
+  symlinkJoin,
+  bubblewrap,
+  socat,
+  jq,
+  coreutils,
+  util-linux,
+  git,
+  bash,
+  findutils,
+  gnugrep,
+  gnused,
+  gawk,
+  diffutils,
+  gnutar,
+  gzip,
+  ripgrep,
 }:
 let
   scopeSource = ''
@@ -88,7 +89,19 @@ let
   bwrapBin = "${bubblewrap}/bin/bwrap";
   bashBin = "${bash}/bin/bash";
   scopeBin = "${eca-jail-scope}/bin/eca-jail-scope";
-  jailToolsPath = lib.makeBinPath [ bash coreutils findutils gnugrep gnused gawk diffutils gnutar gzip git ripgrep ];
+  jailToolsPath = lib.makeBinPath [
+    bash
+    coreutils
+    findutils
+    gnugrep
+    gnused
+    gawk
+    diffutils
+    gnutar
+    gzip
+    git
+    ripgrep
+  ];
 
   eca-jail-shell = writeShellApplication {
     name = "eca-jail-shell";
@@ -104,8 +117,27 @@ let
 
   eca-jail-launch = writeShellApplication {
     name = "eca-jail-launch";
-    runtimeInputs = [ bubblewrap socat jq coreutils util-linux git bash findutils gnugrep gnused gawk diffutils gnutar gzip ripgrep ];
-    excludeShellChecks = [ "SC2174" "SC2329" ];
+    runtimeInputs = [
+      bubblewrap
+      socat
+      jq
+      coreutils
+      util-linux
+      git
+      bash
+      findutils
+      gnugrep
+      gnused
+      gawk
+      diffutils
+      gnutar
+      gzip
+      ripgrep
+    ];
+    excludeShellChecks = [
+      "SC2174"
+      "SC2329"
+    ];
     text = ''
       die() {
         code=$1
@@ -487,9 +519,23 @@ let
 
       emit_base_etc "$OUTERARGS"
       emit "$OUTERARGS" --bind "$S/eca-home" "$H"
-      emit "$OUTERARGS" --ro-bind-try "$H/.config/eca" "$H/.config/eca"
-      emit "$OUTERARGS" --ro-bind "$AGENTSFILE" "$H/.config/eca/AGENTS.md"
-      emit "$OUTERARGS" --ro-bind "$RT/eca-config.json" "$H/.config/eca/config.json"
+      eca_config_dir=$H/.config/eca
+      emit "$OUTERARGS" --tmpfs "$eca_config_dir"
+      (
+        shopt -s dotglob nullglob
+        for entry in "$eca_config_dir"/*; do
+          case "''${entry##*/}" in AGENTS.md|config.json) continue ;; esac
+          if [ -L "$entry" ]; then
+            target=$(readlink -- "$entry") || die4 "cannot read ECA config symlink: $entry"
+            emit "$OUTERARGS" --symlink "$target" "$entry"
+          else
+            emit "$OUTERARGS" --ro-bind "$entry" "$entry"
+          fi
+        done
+      )
+      emit "$OUTERARGS" --ro-bind "$AGENTSFILE" "$eca_config_dir/AGENTS.md"
+      emit "$OUTERARGS" --ro-bind "$RT/eca-config.json" "$eca_config_dir/config.json"
+      emit "$OUTERARGS" --remount-ro "$eca_config_dir"
       while IFS= read -r r; do emit "$OUTERARGS" --bind "$r" "$r"; done < "$ROOTSCANON"
       while IFS= read -r c; do emit "$OUTERARGS" --bind "$c" "$c"; done < "$EXTRACOMMON"
       while IFS= read -r d; do emit_gitro "$OUTERARGS" "$d"; done < "$ALLGITDIRS"
@@ -807,5 +853,9 @@ let
 in
 symlinkJoin {
   name = "eca-jail";
-  paths = [ eca-jail-launch eca-jail-shell eca-jail-scope ];
+  paths = [
+    eca-jail-launch
+    eca-jail-shell
+    eca-jail-scope
+  ];
 }
