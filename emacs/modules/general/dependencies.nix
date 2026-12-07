@@ -6,7 +6,6 @@ _:
   (use-package dash :ensure t)
   (use-package s :ensure t)
   (use-package editorconfig
-    :ensure t
     :config
     (editorconfig-mode 1))
   (use-package f :ensure t)

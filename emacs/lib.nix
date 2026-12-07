@@ -223,14 +223,11 @@ let
       # Appearance
       bivrost-theme # Custom theme
       dashboard # A startup screen extracted from Spacemacs
-      indent-bars # Visualise indentation with vertical bars
       spaceline # A mode-line teeming package
       nerd-icons # Nerd icons for Emacs
-      nerd-icons-completion # Nerd icons for completion
       powerline # A utility library for creating a custom mode-line
 
       # Completion
-      copilot-chat # Github copilot-chat extension.
       eca # Editor Code Assistant, AI-powered agentic
       embark # Context-sensitive actions.
       embark-consult # Consult preview using embark
@@ -238,9 +235,6 @@ let
       orderless # Space-separated matching components.
       vertico # Vertical interactive completion UI.
       vertico-posframe # Vertigo completion UI with posframe.
-
-      # Documentation
-      pdf-tools # Document viewer
 
       # Evil
       evil # Extensible vi layer for Emacs
@@ -253,15 +247,10 @@ let
       dirvish # Directory viewer for Emacs
 
       # General
-      alert # Growl-like notifications (mu4e-alert dep)
       dash # A modern list library for Emacs
-      editorconfig # EditorConfig Emacs Plugin
       ben-custom # Asynchronous .envrc/direnv support (fork of envrc)
       f # A modern API for working with files and directories in Emacs
-      fringe-helper # Helper functions for fringe bitmaps
-      gntp # Growl Notification Transport Protocol (alert dep)
       goto-chg # Goto the point of the most recent edit (evil dep)
-      log4e # Logging framework for Emacs
       s # The long lost Emacs string manipulation library
       trust-manager # Convenient per-project trust management
 
@@ -293,18 +282,13 @@ let
       markdown-mode # Major mode for editing Markdown files
       nix-ts-mode # Major mode for editing Nix files
       scala-ts-mode # Scala development environment
-      sql-indent # Indentation for SQL files
       vue-ts-mode # Major mode for editing Vue3 files
 
       # Mail
       mu4e # Emacs mail client
-      mu4e-alert # Emacs notification daemon for mu4e
 
       # Navigation
       consult # Consulting completing-read
-      consult-gh # Search GitHub via gh CLI through consult
-      consult-gh-embark # Embark integration for consult-gh
-      consult-gh-forge # Forge integration for consult-gh (issue viewer)
       dumb-jump # Heuristic jump-to-definition via grep/ripgrep (xref backend)
 
       # Org
@@ -322,10 +306,7 @@ let
 
       # Version
       diff-hl # Highlight uncommitted changes in the fringe/margin
-      forge # Work with github forges
       magit # A Git porcelain inside Emacs
-      pr-review # Review GitHub/GitLab PRs in Emacs
-      vundo # Undo tree visualiser
     ];
 
   ##########################################################################
@@ -350,8 +331,19 @@ let
   orgVersion = "9.8.8";
 
   emacsPkgSet = (pkgs.emacsPackagesFor emacsBase).overrideScope (
-    final: _prev: {
+    final: prev: {
       project = null;
+      # nixpkgs propagates ELPA flymake from consult; Emacs 31 ships its own.
+      consult = prev.consult.overrideAttrs (
+        old:
+        let
+          withoutFlymake = builtins.filter (p: (p.pname or "") != "flymake");
+        in
+        {
+          propagatedBuildInputs = withoutFlymake old.propagatedBuildInputs;
+          propagatedUserEnvPkgs = withoutFlymake old.propagatedUserEnvPkgs;
+        }
+      );
       org = final.elpaBuild {
         pname = "org";
         ename = "org";

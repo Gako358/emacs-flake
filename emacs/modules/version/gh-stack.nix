@@ -11,11 +11,6 @@ _:
     ;; Everything goes through `compile', which `ghostel-compile-global-mode'
     ;; backs with a real PTY, so the subcommands with a terminal UI
     ;; (`modify', `checkout', `submit') render and accept input.
-    ;;
-    ;; Forge stays in charge of the plain PR-per-branch flow: its
-    ;; `forge-create-pullreq' already asks for the target branch, so a stack
-    ;; can also be opened one PR at a time and registered afterwards with
-    ;; `my/gh-stack-link'.
     (require 'transient)
 
     (defun my/gh-stack--root ()
