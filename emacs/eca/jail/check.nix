@@ -329,6 +329,15 @@ let
                   return r.returncode == 0, r.stdout + r.stderr
               check(f, "bin-sh-git-hook-inner", bin_sh_git_hook)
 
+              def usr_bin_env_shebang():
+                  r = shell(
+                      "set -e; mkdir -p /tmp/env-shebang; "
+                      "printf '#!/usr/bin/env bash\\necho env-shebang-ok\\n' > /tmp/env-shebang/run; "
+                      "chmod +x /tmp/env-shebang/run; /tmp/env-shebang/run"
+                  )
+                  return r.returncode == 0 and r.stdout.strip() == "env-shebang-ok", r.stdout + r.stderr
+              check(f, "usr-bin-env-shebang-inner", usr_bin_env_shebang)
+
           sys.exit(0)
 
 
@@ -639,6 +648,7 @@ let
     "abstract-socket-connect-blocked"
     "worktree-git-status"
     "bin-sh-git-hook-inner"
+    "usr-bin-env-shebang-inner"
   ];
 in
 testers.runNixOSTest {

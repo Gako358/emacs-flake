@@ -265,6 +265,7 @@ let
           emit "$f" --ro-bind-try "$e" "$e"
         done
         emit "$f" --symlink "${bash}/bin/sh" /bin/sh
+        emit "$f" --symlink "${coreutils}/bin/env" /usr/bin/env
       }
 
       emit_gitro() {
