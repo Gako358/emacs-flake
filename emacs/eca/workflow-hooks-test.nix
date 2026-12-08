@@ -539,6 +539,7 @@ assert containsAll agentConfigs.version.content [
   "cherry-pick"
   "bisect"
   "without per-command approval"
+  "never add `Co-Authored-By`, `Generated with ECA`"
   "--force-with-lease"
   "Ask once per chat"
   "draft tree"
