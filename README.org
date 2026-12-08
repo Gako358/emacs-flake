@@ -275,8 +275,11 @@ The outer jail (ECA server):
 
 - ~/nix/store~ and a minimal ~/etc~, read-only;
 - each workspace root, read-write;
-- a per-project ~$HOME~ under the cache dir (~jail.cacheDir~), so logins
-  happen once per project;
+- a per-project ~$HOME~ under the cache dir (~jail.cacheDir~);
+- the host's ~~/.cache/eca~, read-write, so provider logins and token
+  refreshes are shared with every other ECA session. Other projects'
+  entries there are hidden; this project's chat history, tool outputs,
+  plugins and models catalog stay in the per-project ~$HOME~;
 - ~~/.config/eca~ read-only, with the jailed ~config.json~ and ~AGENTS.md~;
 - a per-session ~/tmp~.
 

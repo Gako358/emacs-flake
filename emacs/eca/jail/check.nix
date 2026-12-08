@@ -107,6 +107,9 @@ let
     executable = true;
     text = ''
       #!${python3}/bin/python3
+      import base64
+      import fcntl
+      import hashlib
       import json
       import os
       import subprocess
@@ -115,6 +118,8 @@ let
       ECA_JAIL_SHELL = "${eca-jail}/bin/eca-jail-shell"
       SOCAT = "${socat}/bin/socat"
       RESULT = "/home/alice/project/probe-result.log"
+      ECA_CACHE = "/home/alice/.cache/eca"
+      OWN_WORKSPACE = "project_" + base64.urlsafe_b64encode(hashlib.sha256(b"/home/alice/project").digest()).decode()[:8]
 
 
       def log(f, name, ok, detail=""):
@@ -230,9 +235,41 @@ let
 
               check(f, "agents-readonly", lambda: (write_fails("/home/alice/.config/eca/AGENTS.md"), ""))
               check(f, "config-readonly", lambda: (write_fails("/home/alice/.config/eca/config.json"), ""))
-              check(f, "db-transit-outer", lambda: (open("/home/alice/.cache/eca/db.transit.json").read() == "{}", ""))
-              check(f, "db-transit-readonly-outer", lambda: (write_fails("/home/alice/.cache/eca/db.transit.json"), ""))
+              check(f, "db-transit-outer", lambda: (open(ECA_CACHE + "/db.transit.json").read() == "{}", ""))
+
+              def db_transit_replace():
+                  tmp = ECA_CACHE + "/db.transit.json.probe.tmp"
+                  with open(tmp, "w") as w:
+                      w.write('{"jail": 1}')
+                  os.replace(tmp, ECA_CACHE + "/db.transit.json")
+                  return True, ""
+              check(f, "db-transit-replace-outer", db_transit_replace)
+
+              def db_lock():
+                  with open(ECA_CACHE + "/db.transit.json.lock", "a") as l:
+                      fcntl.lockf(l, fcntl.LOCK_EX)
+                  return True, ""
+              check(f, "db-lock-outer", db_lock)
+
               check(f, "db-transit-absent-inner", lambda: (shell("test ! -e /home/alice/.cache/eca/db.transit.json").returncode == 0, ""))
+              check(f, "eca-cache-other-project-hidden", lambda: (os.listdir(ECA_CACHE + "/other_proj") == [], ""))
+              def other_file_hidden():
+                  try:
+                      content = open(ECA_CACHE + "/stray.txt").read()
+                  except OSError:
+                      return True, ""
+                  return content == "", content
+              check(f, "eca-cache-other-file-hidden", other_file_hidden)
+              check(f, "eca-cache-tool-outputs-private", lambda: (os.listdir(ECA_CACHE + "/toolCallOutputs") == [], ""))
+              check(f, "eca-cache-models-copied", lambda: (open(ECA_CACHE + "/models-dev.json").read() == "host-models", ""))
+
+              def eca_cache_private_writes():
+                  with open(ECA_CACHE + "/" + OWN_WORKSPACE + "/probe-marker", "w") as w:
+                      w.write("jail")
+                  with open(ECA_CACHE + "/models-dev.json", "w") as w:
+                      w.write("jail-models")
+                  return True, OWN_WORKSPACE
+              check(f, "eca-cache-private-writes", eca_cache_private_writes)
 
               def no_nix_server():
                   cfg = json.loads(open("/run/eca-jail/eca-config.json").read())
@@ -585,8 +622,14 @@ let
     "agents-readonly"
     "config-readonly"
     "db-transit-outer"
-    "db-transit-readonly-outer"
+    "db-transit-replace-outer"
+    "db-lock-outer"
     "db-transit-absent-inner"
+    "eca-cache-other-project-hidden"
+    "eca-cache-other-file-hidden"
+    "eca-cache-tool-outputs-private"
+    "eca-cache-models-copied"
+    "eca-cache-private-writes"
     "no-nix-server-but-bus-and-git"
     "git-config-readonly-outer"
     "standards-writable-outer"
@@ -677,7 +720,12 @@ testers.runNixOSTest {
             "mkdir -p ~/.config/eca ~/.cache/eca; "
             "printf '## HOST-AGENTS\\n\\nhost agents text\\n' > ~/.config/eca/AGENTS.md; "
             "printf '{\"host\": true}\\n' > ~/.config/eca/config.json; "
-            "printf '{}' > ~/.cache/eca/db.transit.json"
+            "printf '{}' > ~/.cache/eca/db.transit.json; "
+            "mkdir -p ~/.cache/eca/other_proj ~/.cache/eca/toolCallOutputs; "
+            "echo chat > ~/.cache/eca/other_proj/secret-chat; "
+            "echo output > ~/.cache/eca/toolCallOutputs/host-output.txt; "
+            "echo stray > ~/.cache/eca/stray.txt; "
+            "printf host-models > ~/.cache/eca/models-dev.json"
         )
     )
 
@@ -866,6 +914,16 @@ testers.runNixOSTest {
         # Host config files are never touched by the jailed session.
         machine.succeed("grep -q HOST-AGENTS /home/alice/.config/eca/AGENTS.md")
         machine.succeed("grep -q '\"host\": true' /home/alice/.config/eca/config.json")
+
+        # Logins saved in the jail reach the host cache; nothing else does.
+        machine.succeed("grep -qF '{\"jail\": 1}' /home/alice/.cache/eca/db.transit.json")
+        machine.succeed("test -f /home/alice/.cache/eca/db.transit.json.lock")
+        machine.succeed("grep -qx chat /home/alice/.cache/eca/other_proj/secret-chat")
+        machine.succeed("grep -qx output /home/alice/.cache/eca/toolCallOutputs/host-output.txt")
+        machine.succeed("grep -qx stray /home/alice/.cache/eca/stray.txt")
+        machine.succeed("[ \"$(cat /home/alice/.cache/eca/models-dev.json)\" = host-models ]")
+        machine.succeed("! find /home/alice/.cache/eca -name probe-marker | grep -q .")
+        machine.succeed("find /home/alice/.cache/eca-jail -path '*/eca-home/.cache/eca/project_*/probe-marker' | grep -q .")
 
     phase("main flow (AC2/3/5/10/11/12/15/17)", main_flow)
 

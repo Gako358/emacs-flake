@@ -521,9 +521,62 @@ let
       hostcache=$(printenv XDG_CACHE_HOME || true)
       [ -n "$hostcache" ] || hostcache=$H/.cache
 
+      # ECA's global cache holds the logins every ECA process shares and
+      # rotates under db.transit.json.lock; its saves rename a sibling temp
+      # file over db.transit.json, so the whole directory must be the host's.
+      # Everything else in it stays private to this project.
+      hostecacache=$hostcache/eca
+      privecacache=$S/eca-home/.cache/eca
+      mkdir -p "$hostecacache" "$privecacache"
+      if [ ! -f "$privecacache/models-dev.json" ] && [ -f "$hostecacache/models-dev.json" ]; then
+        cp -- "$hostecacache/models-dev.json" "$privecacache/models-dev.json"
+      fi
+
+      ecawspaths=$TMPD/eca-workspace-paths
+      : > "$ecawspaths"
+      while IFS= read -r rc; do
+        git_info "$rc"
+        if [ "$ISLINKED" -eq 1 ] && [ "''${COMMONDIR##*/}" = .git ]; then
+          printf '%s\n' "''${COMMONDIR%/*}" >> "$ecawspaths"
+        else
+          printf '%s\n' "$rc" >> "$ecawspaths"
+        fi
+      done < "$ROOTSCANON"
+      LC_ALL=C sort -u "$ecawspaths" -o "$ecawspaths"
+      wshash=$(paste -sd: "$ecawspaths" | tr -d '\n' | sha256sum | cut -c1-64 | tr a-f A-F | basenc --base16 -d | basenc --base64url -w0 | cut -c1-8)
+      wsfirst=$(head -n1 "$ecawspaths")
+      wsprefix=$(printf '%s' "''${wsfirst##*/}" | LC_ALL=C sed 's/[^a-zA-Z0-9._-]/_/g' | cut -c1-30)
+      privnames=$TMPD/eca-private-names
+      printf '%s\n' toolCallOutputs plugins "''${wsprefix:+''${wsprefix}_}$wshash" > "$privnames"
+
       emit_base_etc "$OUTERARGS"
       emit "$OUTERARGS" --bind "$S/eca-home" "$H"
-      emit "$OUTERARGS" --ro-bind-try "$hostcache/eca/db.transit.json" "$H/.cache/eca/db.transit.json"
+      emit "$OUTERARGS" --bind "$hostecacache" "$H/.cache/eca"
+      (
+        shopt -s dotglob nullglob
+        for entry in "$hostecacache"/*; do
+          name=''${entry##*/}
+          case "$name" in db.transit.json | db.transit.json.*) continue ;; esac
+          grep -qxF -- "$name" "$privnames" && continue
+          if [ "$name" = models-dev.json ] && [ -f "$privecacache/models-dev.json" ]; then
+            continue
+          fi
+          if [ -L "$entry" ]; then
+            die4 "unexpected symlink in ECA cache: $entry"
+          elif [ -d "$entry" ]; then
+            emit "$OUTERARGS" --tmpfs "$H/.cache/eca/$name"
+          else
+            emit "$OUTERARGS" --ro-bind /dev/null "$H/.cache/eca/$name"
+          fi
+        done
+      )
+      while IFS= read -r name; do
+        mkdir -p "$privecacache/$name"
+        emit "$OUTERARGS" --bind "$privecacache/$name" "$H/.cache/eca/$name"
+      done < "$privnames"
+      if [ -f "$privecacache/models-dev.json" ]; then
+        emit "$OUTERARGS" --bind "$privecacache/models-dev.json" "$H/.cache/eca/models-dev.json"
+      fi
       eca_config_dir=$H/.config/eca
       emit "$OUTERARGS" --tmpfs "$eca_config_dir"
       (
