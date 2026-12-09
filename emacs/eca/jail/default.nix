@@ -18,6 +18,13 @@
   gnutar,
   gzip,
   ripgrep,
+  curl,
+  xz,
+  unzip,
+  file,
+  unixtools,
+  procps,
+  gnupatch,
 }:
 let
   scopeSource = ''
@@ -101,6 +108,14 @@ let
     gzip
     git
     ripgrep
+    curl
+    jq
+    xz
+    unzip
+    file
+    unixtools.xxd
+    procps
+    gnupatch
   ];
 
   eca-jail-shell = writeShellApplication {

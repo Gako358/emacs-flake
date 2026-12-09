@@ -303,7 +303,7 @@ Shell commands (~eca__shell_command~, ~eca__git~) run in the inner jail with:
 - a scrubbed environment: no API keys, no MCP sockets;
 - a separate inner ~$HOME~;
 - the dev-shell environment;
-- limited tools (bash, coreutils, git, grep, sed, tar, etc.).
+- limited tools (bash, coreutils, git, grep, sed, tar, curl, jq, etc.).
 
 A path-guard hook denies file and editor tools (~eca__read_file~,
 ~eca__write_file~, etc.) on paths outside the jail, including symlinks.
