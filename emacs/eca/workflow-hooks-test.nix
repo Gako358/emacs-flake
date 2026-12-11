@@ -863,6 +863,7 @@ assert !(pkgs.lib.any (tool: pkgs.lib.hasInfix "gh__${tool} = { };" emacsModule)
   "issue_close"
   "issue_reopen"
   "issue_comment"
+  "issue_comment_edit"
   "project_item_add"
   "project_item_edit"
 ]);

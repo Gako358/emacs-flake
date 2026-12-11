@@ -83,6 +83,7 @@ let
         "issue_close": ("Close an issue", {**ISSUE_ARG, "reason": "reason", "comment": "text"}, ["repo", "number"]),
         "issue_reopen": ("Reopen an issue", ISSUE_ARG, ["repo", "number"]),
         "issue_comment": ("Comment on an issue", {**ISSUE_ARG, "body": "text"}, ["repo", "number", "body"]),
+        "issue_comment_edit": ("Replace the body of the authenticated user's last comment on an issue or pull request", {**ISSUE_ARG, "body": "text"}, ["repo", "number", "body"]),
         "project_item_add": ("Add an issue or pull request to a project", {**PROJECT_ARG, "url": "url"}, ["owner", "number", "url"]),
         "project_item_edit": ("Set one field value on a project item by field name", {**PROJECT_ARG, "url": "url", "field": "line", "value": "line", "text": "line", "numberValue": "float", "date": "date", "iterationId": "nodeid", "clear": "bool"}, ["owner", "number", "url", "field"]),
         "pr_list": ("List pull requests, optionally only those whose head is one branch", {**REPO_ARG, "head": "branch", "state": "prstate", "limit": "limit"}, ["repo"]),
@@ -98,7 +99,7 @@ let
         "code_search": ("Search code on a repository's default branch with GitHub code search syntax", {**REPO_ARG, "query": "line", "limit": "limit"}, ["repo", "query"]),
     }
     TOOLS = tuple(SPECS)
-    URL_OUTPUT = {"issue_create", "issue_edit", "issue_comment"}
+    URL_OUTPUT = {"issue_create", "issue_edit", "issue_comment", "issue_comment_edit"}
     NO_DATA = {"issue_close", "issue_reopen", "pr_diff", "repo_file"}
     OK_EXIT = {"pr_checks": (0, 1, 8)}
 
@@ -293,6 +294,9 @@ let
                 argv = ["issue", "reopen", str(args["number"]), f"--repo={args['repo']}"]
             elif tool == "issue_comment":
                 argv = ["issue", "comment", str(args["number"]), f"--repo={args['repo']}", "--body-file=-"]
+                stdin = args["body"]
+            elif tool == "issue_comment_edit":
+                argv = ["issue", "comment", str(args["number"]), f"--repo={args['repo']}", "--edit-last", "--body-file=-"]
                 stdin = args["body"]
             elif tool == "project_item_add":
                 argv = ["project", "item-add", str(args["number"]), f"--owner={args['owner']}", f"--url={args['url']}", "--format=json"]

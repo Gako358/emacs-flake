@@ -145,6 +145,11 @@ let
             await self.app.execute("issue_comment", {"repo": "acme/app", "number": 7, "body": "Moved to sprint 4"})
             self.assertEqual(self.records()[-1]["argv"], ["issue", "comment", "7", "--repo=acme/app", "--body-file=-"])
             self.assertEqual(self.records()[-1]["stdin"], "Moved to sprint 4")
+            self.config({"mode": "text", "text": "https://github.com/acme/app/issues/7#issuecomment-1"})
+            edited = await self.app.execute("issue_comment_edit", {"repo": "acme/app", "number": 7, "body": "Flyttet til sprint 4"})
+            self.assertEqual(edited["data"], {"url": "https://github.com/acme/app/issues/7#issuecomment-1"})
+            self.assertEqual(self.records()[-1]["argv"], ["issue", "comment", "7", "--repo=acme/app", "--edit-last", "--body-file=-"])
+            self.assertEqual(self.records()[-1]["stdin"], "Flyttet til sprint 4")
             self.config({"mode": "text", "text": ""})
             close = await self.app.execute("issue_close", {"repo": "acme/app", "number": 7, "reason": "not planned", "comment": "Dropped"})
             self.assertEqual(close["status"], "ok")
@@ -268,6 +273,9 @@ let
                 ("project_item_edit", {"owner": "acme", "number": 1, "url": URL, "field": "N", "numberValue": float("nan")}, "invalid_arguments"),
                 ("project_item_edit", {"owner": "acme", "number": 1, "url": "https://evil.example/acme/app/issues/1", "field": "S", "value": "x"}, "invalid_arguments"),
                 ("issue_close", {"repo": "acme/app", "number": 1, "reason": "duplicate"}, "invalid_arguments"),
+                ("issue_comment_edit", {"repo": "other/app", "number": 1, "body": "x"}, "unauthorized_owner"),
+                ("issue_comment_edit", {"repo": "acme/app", "number": 1}, "invalid_arguments"),
+                ("issue_comment_edit", {"repo": "acme/app", "number": 1, "body": "x", "commentId": 5}, "invalid_arguments"),
                 ("pr_list", {"repo": "acme/app", "head": "a/../b"}, "invalid_arguments"),
                 ("pr_list", {"repo": "acme/app", "head": "--help"}, "invalid_arguments"),
                 ("pr_list", {"repo": "acme/app", "state": "draft"}, "invalid_arguments"),
@@ -335,7 +343,7 @@ let
     import unittest
     from pathlib import Path
 
-    TOOLS = {"issue_list", "issue_view", "label_list", "milestone_list", "issue_type_list", "project_list", "project_view", "project_field_list", "project_item_list", "issue_create", "issue_edit", "issue_close", "issue_reopen", "issue_comment", "project_item_add", "project_item_edit", "pr_list", "pr_view", "pr_diff", "pr_compare", "pr_checks", "pr_threads", "pr_wait", "pr_review", "repo_tree", "repo_file", "code_search"}
+    TOOLS = {"issue_list", "issue_view", "label_list", "milestone_list", "issue_type_list", "project_list", "project_view", "project_field_list", "project_item_list", "issue_create", "issue_edit", "issue_close", "issue_reopen", "issue_comment", "issue_comment_edit", "project_item_add", "project_item_edit", "pr_list", "pr_view", "pr_diff", "pr_compare", "pr_checks", "pr_threads", "pr_wait", "pr_review", "repo_tree", "repo_file", "code_search"}
 
 
     class ProtocolTests(unittest.IsolatedAsyncioTestCase):
