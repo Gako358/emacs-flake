@@ -704,12 +704,12 @@ let
                     for binding in bindings:
                         if not isinstance(binding, dict):
                             raise HttpError(400, "invalid JSON body")
-                        host_ip = binding.get("HostIp", "")
+                        host_ip = binding.get("HostIp") or ""
                         if host_ip not in ("", "127.0.0.1", "::1"):
                             raise HttpError(403, "HostConfig.PortBindings is not allowed")
                         if host_ip == "":
                             binding["HostIp"] = "127.0.0.1"
-                        host_port = binding.get("HostPort", "")
+                        host_port = binding.get("HostPort") or ""
                         if host_port != "" and not (isinstance(host_port, str) and host_port.isdigit() and 1024 <= int(host_port) <= 65535):
                             raise HttpError(403, "HostConfig.PortBindings is not allowed")
                 hc["PortBindings"] = port_bindings
@@ -739,18 +739,18 @@ let
                     if not isinstance(entry, str) or not EXTRA_HOSTS_RE.fullmatch(entry):
                         raise HttpError(403, "HostConfig.ExtraHosts is not allowed")
             restart = hc.get("RestartPolicy") or {}
-            if restart.get("Name", "") not in ("", "no"):
+            if (restart.get("Name") or "") not in ("", "no"):
                 raise HttpError(403, "HostConfig.RestartPolicy is not allowed")
             if not is_empty(hc.get("SecurityOpt")):
                 for entry in hc["SecurityOpt"]:
                     if not isinstance(entry, str) or not SECURITY_OPT_RE.fullmatch(entry):
                         raise HttpError(403, "HostConfig.SecurityOpt is not allowed")
-            if hc.get("IpcMode", "") not in ("", "private", "shareable", "none"):
+            if (hc.get("IpcMode") or "") not in ("", "private", "shareable", "none"):
                 raise HttpError(403, "HostConfig.IpcMode is not allowed")
-            if hc.get("CgroupnsMode", "") not in ("", "private"):
+            if (hc.get("CgroupnsMode") or "") not in ("", "private"):
                 raise HttpError(403, "HostConfig.CgroupnsMode is not allowed")
             log_config = hc.get("LogConfig") or {}
-            if log_config.get("Type", "") not in ("", "json-file", "local"):
+            if (log_config.get("Type") or "") not in ("", "json-file", "local"):
                 raise HttpError(403, "HostConfig.LogConfig is not allowed")
             lerr = check_unknown(log_config.get("Config") or {}, {"max-size", "max-file"}, "HostConfig.LogConfig.Config.")
             if lerr:

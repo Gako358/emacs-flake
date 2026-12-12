@@ -922,6 +922,9 @@ let
 
                   create({}, extra={"Foo": "bar"}, expect_ok=False, message="Foo is not allowed")
                   create({}, extra={"Foo": None})
+
+                  created = create({"IpcMode": None, "CgroupnsMode": None, "LogConfig": {"Type": None, "Config": None}, "RestartPolicy": {"Name": None}, "PortBindings": {"8080/tcp": [{"HostIp": None, "HostPort": None}]}}, extra={"ExposedPorts": {"8080/tcp": {}}})
+                  self.assertEqual(self.daemon.containers[created["Id"]]["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostIp"], "127.0.0.1")
               finally:
                   c.close()
 
