@@ -124,7 +124,8 @@ Tailor examples and idioms to these by default:
   - Scala: `nix__sbt` with `tasks`, including `project/task` and
     `project/Config/task` forms (`server/compile`, `unitTests/test`,
     `containerTests/Test/compile`, `scalafixAll --check`,
-    `scalafmtCheckAll`).
+    `scalafmtCheckAll`). `testOnly` and `testQuick` take space-separated
+    suite names or globs (`containerTests/testOnly *FooSuite`).
   - Node/Vite frontends: `nix__npm` with `command` `ci`, `vitest`,
     `vue-tsc`, `tsc`, `eslint`, `prettier`, `vite-build` or `script`,
     optional `devShell` and `projectDir` (the directory holding

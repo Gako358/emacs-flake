@@ -27,7 +27,7 @@ let
     from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
 
     ATTR = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_-]*)*$")
-    SBT_TASK = re.compile(r"^([A-Za-z0-9_.-]+/)?([A-Z][A-Za-z0-9]*/)?(compile|test|testQuick|scalafixAll( --check)?|scalafmt|scalafmtAll|scalafmtCheckAll)$")
+    SBT_TASK = re.compile(r"^([A-Za-z0-9_.-]+/)?([A-Z][A-Za-z0-9]*/)?(compile|test|testQuick( [A-Za-z0-9_*][A-Za-z0-9_.*$]*)*|testOnly( [A-Za-z0-9_*][A-Za-z0-9_.*$]*)+|scalafixAll( --check)?|scalafmt|scalafmtAll|scalafmtCheckAll)$")
     CABAL_TARGET = re.compile(r"^(all|[A-Za-z0-9_][A-Za-z0-9_-]*(:[A-Za-z0-9_][A-Za-z0-9_-]*){0,2})$")
     RELATIVE_DIR = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$")
     NPM_FILE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)*$")

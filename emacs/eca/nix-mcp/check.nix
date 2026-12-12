@@ -712,6 +712,9 @@ let
             self.assertEqual(self.app.validate("sbt", {"root": str(self.p), "tasks": ["containerTests/Test/compile", "Test/compile", "unitTests/test"]})[2], None)
             self.assertEqual(self.app.validate("sbt", {"root": str(self.p), "tasks": ["containerTests/test/compile"]})[2], "invalid_arguments")
             self.assertEqual(self.app.validate("sbt", {"root": str(self.p), "tasks": ["server / compile"]})[2], "invalid_arguments")
+            self.assertEqual(self.app.validate("sbt", {"root": str(self.p), "tasks": ["containerTests/testOnly no.hnikt.soreg.service.PasientSokServiceSuite", "containerTests/Test/testOnly *PasientSokServiceSuite Foo$", "testQuick *Suite"]})[2], None)
+            for task in ["testOnly", "testOnly -- -o", "testOnly *Suite -- -o", "testOnly a;clean", "testOnly .hidden", "testOnly  a", "testOnly a "]:
+                self.assertEqual(self.app.validate("sbt", {"root": str(self.p), "tasks": [task]})[2], "invalid_arguments", task)
 
         def make_jail(self, docker=None):
             source = Path(__file__).with_name("fake_bwrap.py")
