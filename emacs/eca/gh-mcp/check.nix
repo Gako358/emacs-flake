@@ -29,6 +29,8 @@ let
             print(config.get("text", "not json"))
         elif mode == "flood":
             sys.stdout.write("x" * 300000)
+        elif mode == "lines":
+            sys.stdout.write("".join(f"{config.get('prefix', 'line')} {i}\n" for i in range(config["count"])))
         elif mode == "sequence":
             calls = len((home / ".gh-mcp-invocations.jsonl").read_text().splitlines())
             results = config["results"]
@@ -171,6 +173,8 @@ let
                  ["pr", "checks", "4", "--repo=acme/app", "--json=name,state,bucket,link,workflow,completedAt"]),
                 ("pr_threads", {"repo": "acme/app", "number": 4},
                  ["api", "graphql", "--raw-field=query=" + server.PR_THREADS_QUERY, "--raw-field=owner=acme", "--raw-field=name=app", "--field=number=4"]),
+                ("run_view", {"repo": "acme/app", "run": 52003311223},
+                 ["run", "view", "52003311223", "--repo=acme/app", "--json=" + server.RUN_VIEW_FIELDS]),
                 ("repo_tree", {"repo": "acme/app", "ref": "abc1234"},
                  ["api", "repos/acme/app/git/trees/abc1234?recursive=1", '--jq={truncated,paths:[.tree[]|select(.type=="blob")|.path]}']),
                 ("repo_tree", {"repo": "acme/app", "ref": "abc1234", "prefix": "src/\"x"},
@@ -196,6 +200,34 @@ let
             self.assertIsNone(source["data"])
             self.assertIn("object Main", source["stdout"]["text"])
             self.assertEqual(self.records()[-1]["argv"], ["api", "repos/acme/app/contents/src/My%20File%231%3F.scala?ref=" + "a" * 40, "--header=Accept: application/vnd.github.raw+json"])
+
+        async def test_job_log_returns_last_lines(self):
+            self.config({"mode": "lines", "count": 1000})
+            result = await self.app.execute("job_log", {"repo": "acme/app", "job": 150304506967})
+            self.assertEqual(result["status"], "ok")
+            self.assertIsNone(result["data"])
+            self.assertEqual(self.records()[-1]["argv"], ["run", "view", "--job=150304506967", "--repo=acme/app", "--log-failed"])
+            lines = result["stdout"]["text"].splitlines()
+            self.assertEqual((len(lines), lines[0], lines[-1]), (server.DEFAULT_LOG_LINES, "line 500", "line 999"))
+            self.assertTrue(result["stdout"]["truncated"])
+            self.assertEqual(result["stdout"]["capturedBytes"] + result["stdout"]["discardedBytes"], sum(len(f"line {i}\n") for i in range(1000)))
+            self.config({"mode": "lines", "count": 3})
+            short = await self.app.execute("job_log", {"repo": "acme/app", "job": 7, "failedOnly": False, "lines": 10})
+            self.assertEqual(short["stdout"]["text"], "line 0\nline 1\nline 2\n")
+            self.assertFalse(short["stdout"]["truncated"])
+            self.assertEqual(self.records()[-1]["argv"], ["run", "view", "--job=7", "--repo=acme/app", "--log"])
+            self.config({"mode": "lines", "count": 100000, "prefix": "\u00e6\u00f8\u00e5"})
+            big = await self.app.execute("job_log", {"repo": "acme/app", "job": 7, "lines": 5000})
+            self.assertEqual(big["status"], "ok")
+            self.assertTrue(big["stdout"]["encodingValid"])
+            self.assertEqual(big["stdout"]["text"].splitlines()[-1], "\u00e6\u00f8\u00e5 99999")
+            self.assertEqual(len(big["stdout"]["text"].splitlines()), 5000)
+            self.config({"mode": "flood"})
+            flood = await self.app.execute("job_log", {"repo": "acme/app", "job": 7})
+            self.assertEqual(flood["status"], "ok")
+            self.assertEqual((flood["stdout"]["capturedBytes"], flood["stdout"]["discardedBytes"]), (server.LIMIT, 300000 - server.LIMIT))
+            self.config({"mode": "nonzero"})
+            self.assertEqual((await self.app.execute("job_log", {"repo": "acme/app", "job": 7}))["status"], "execution_error")
 
         async def test_pr_checks_pending_and_failed_exit_codes_are_states(self):
             for code in (1, 8):
@@ -301,6 +333,16 @@ let
                 ("code_search", {"repo": "other/app", "query": "x"}, "unauthorized_owner"),
                 ("code_search", {"repo": "acme/app", "query": "a\nb"}, "invalid_arguments"),
                 ("code_search", {"repo": "acme/app"}, "invalid_arguments"),
+                ("run_view", {"repo": "other/app", "run": 1}, "unauthorized_owner"),
+                ("run_view", {"repo": "acme/app", "run": 0}, "invalid_arguments"),
+                ("run_view", {"repo": "acme/app", "run": 2**53}, "invalid_arguments"),
+                ("run_view", {"repo": "acme/app", "run": "1"}, "invalid_arguments"),
+                ("job_log", {"repo": "other/app", "job": 1}, "unauthorized_owner"),
+                ("job_log", {"repo": "acme/app"}, "invalid_arguments"),
+                ("job_log", {"repo": "acme/app", "job": True}, "invalid_arguments"),
+                ("job_log", {"repo": "acme/app", "job": 1, "lines": 0}, "invalid_arguments"),
+                ("job_log", {"repo": "acme/app", "job": 1, "lines": 5001}, "invalid_arguments"),
+                ("job_log", {"repo": "acme/app", "job": 1, "failedOnly": "yes"}, "invalid_arguments"),
             ]
             for path in ("../x", "a/../b", "a/..", "./a", "a/./b", "/etc/passwd", "a//b", "a/", "a\\b", "a\x00b", "", "x" * 1025):
                 cases.append(("repo_file", {"repo": "acme/app", "ref": "abc1234", "path": path}, "invalid_arguments"))
@@ -343,7 +385,7 @@ let
     import unittest
     from pathlib import Path
 
-    TOOLS = {"issue_list", "issue_view", "label_list", "milestone_list", "issue_type_list", "project_list", "project_view", "project_field_list", "project_item_list", "issue_create", "issue_edit", "issue_close", "issue_reopen", "issue_comment", "issue_comment_edit", "project_item_add", "project_item_edit", "pr_list", "pr_view", "pr_diff", "pr_compare", "pr_checks", "pr_threads", "pr_wait", "pr_review", "repo_tree", "repo_file", "code_search"}
+    TOOLS = {"issue_list", "issue_view", "label_list", "milestone_list", "issue_type_list", "project_list", "project_view", "project_field_list", "project_item_list", "issue_create", "issue_edit", "issue_close", "issue_reopen", "issue_comment", "issue_comment_edit", "project_item_add", "project_item_edit", "pr_list", "pr_view", "pr_diff", "pr_compare", "pr_checks", "pr_threads", "run_view", "job_log", "pr_wait", "pr_review", "repo_tree", "repo_file", "code_search"}
 
 
     class ProtocolTests(unittest.IsolatedAsyncioTestCase):

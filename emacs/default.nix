@@ -157,6 +157,8 @@ let
       gh__pr_compare = { };
       gh__pr_checks = { };
       gh__pr_threads = { };
+      gh__run_view = { };
+      gh__job_log = { };
       gh__pr_wait = { };
       gh__repo_tree = { };
       gh__repo_file = { };

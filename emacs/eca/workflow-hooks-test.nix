@@ -770,6 +770,8 @@ assert containsAll emacsModule [
 assert containsAll emacsModule [
   "gh__pr_view = { };"
   "gh__pr_threads = { };"
+  "gh__run_view = { };"
+  "gh__job_log = { };"
   "gh__pr_wait = { };"
   "matcher = \"gh__pr_review\";"
   "bin/eca-pr-review-approval"

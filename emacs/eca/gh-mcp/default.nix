@@ -42,6 +42,10 @@ let
     MAX_TIMEOUT = 300
     DEFAULT_TIMEOUT = 60
     MAX_INT = 2**31 - 1
+    # Actions run and job IDs exceed 2**31.
+    MAX_ID = 2**53 - 1
+    MAX_LOG_LINES = 5000
+    DEFAULT_LOG_LINES = 500
     MAX_WAIT = 900
     DEFAULT_WAIT = 600
     POLL_SECONDS = 30
@@ -60,6 +64,7 @@ let
     PR_COMPARE_JQ = "{status,ahead_by,behind_by,commits:[.commits[]|{sha,message:.commit.message}],files:[.files[]|{filename,status,additions,deletions,patch}]}"
     PR_THREADS_QUERY = "query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){url state headRefOid author{login} reviews(last:50){nodes{id state body submittedAt commit{oid} author{login}}} comments(last:50){nodes{id body createdAt author{login}}} reviewThreads(last:100){nodes{id isResolved isOutdated path line comments(first:20){nodes{id body createdAt author{login}}}}}}}}"
     PR_REVIEW_JQ = "{id,state,html_url,commit_id}"
+    RUN_VIEW_FIELDS = "databaseId,name,displayTitle,workflowName,event,headBranch,headSha,status,conclusion,attempt,url,createdAt,updatedAt,jobs"
     CODE_SEARCH_FIELDS = "path,sha,textMatches,url"
 
     REPO_ARG = {"repo": "repo"}
@@ -92,6 +97,8 @@ let
         "pr_compare": ("Compare two commits of a repository with per-file patches", {**REPO_ARG, "base": "sha", "head": "sha"}, ["repo", "base", "head"]),
         "pr_checks": ("List a pull request's CI checks; bucket is pass, fail, pending, skipping or cancel", ISSUE_ARG, ["repo", "number"]),
         "pr_threads": ("List a pull request's reviews, comments and review threads, with the authenticated viewer login", ISSUE_ARG, ["repo", "number"]),
+        "run_view": ("View a GitHub Actions workflow run with its jobs and steps; run is the ID after /actions/runs/ in a check link", {**REPO_ARG, "run": "id"}, ["repo", "run"]),
+        "job_log": ("Show the last lines of a GitHub Actions job log as stdout text, only failed steps unless failedOnly is false; job is the ID after /job/ in a check link", {**REPO_ARG, "job": "id", "failedOnly": "bool", "lines": "lines"}, ["repo", "job"]),
         "pr_wait": ("Wait until a pull request's head commit no longer starts with sinceHead or it is no longer open", {**ISSUE_ARG, "sinceHead": "sha", "waitSeconds": "wait"}, ["repo", "number", "sinceHead"]),
         "pr_review": ("Submit a review on a pull request at commitId; event is COMMENT (default), APPROVE or REQUEST_CHANGES, with optional inline comments on diff lines", {**ISSUE_ARG, "commitId": "fullsha", "event": "reviewevent", "body": "text", "comments": "reviewcomments"}, ["repo", "number", "commitId", "body"]),
         "repo_tree": ("List file paths of a repository at commit ref, optionally only those under prefix", {**REPO_ARG, "ref": "sha", "prefix": "repopath"}, ["repo", "ref"]),
@@ -100,8 +107,9 @@ let
     }
     TOOLS = tuple(SPECS)
     URL_OUTPUT = {"issue_create", "issue_edit", "issue_comment", "issue_comment_edit"}
-    NO_DATA = {"issue_close", "issue_reopen", "pr_diff", "repo_file"}
+    NO_DATA = {"issue_close", "issue_reopen", "pr_diff", "repo_file", "job_log"}
     OK_EXIT = {"pr_checks": (0, 1, 8)}
+    TAIL_OUTPUT = {"job_log"}
 
 
     class GhMcp:
@@ -121,6 +129,8 @@ let
                 "repo": {"type": "string", "pattern": REPO.pattern, "maxLength": 140},
                 "owner": {"type": "string", "pattern": OWNER.pattern},
                 "int": {"type": "integer", "minimum": 1, "maximum": MAX_INT},
+                "id": {"type": "integer", "minimum": 1, "maximum": MAX_ID},
+                "lines": {"type": "integer", "minimum": 1, "maximum": MAX_LOG_LINES},
                 "ints": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": MAX_INT}, "minItems": 1, "maxItems": 50, "uniqueItems": True},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 500},
                 "line": line,
@@ -151,8 +161,8 @@ let
 
         @staticmethod
         def valid_value(kind, value):
-            if kind in {"int", "limit"}:
-                return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= (500 if kind == "limit" else MAX_INT)
+            if kind in {"int", "limit", "id", "lines"}:
+                return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= {"int": MAX_INT, "limit": 500, "id": MAX_ID, "lines": MAX_LOG_LINES}[kind]
             if kind == "ints":
                 return isinstance(value, list) and 1 <= len(value) <= 50 and len(set(value)) == len(value) and all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_INT for v in value)
             if kind == "bool":
@@ -314,6 +324,10 @@ let
             elif tool == "pr_threads":
                 owner, name = REPO.fullmatch(args["repo"]).groups()
                 argv = ["api", "graphql", f"--raw-field=query={PR_THREADS_QUERY}", f"--raw-field=owner={owner}", f"--raw-field=name={name}", f"--field=number={args['number']}"]
+            elif tool == "run_view":
+                argv = ["run", "view", str(args["run"]), f"--repo={args['repo']}", f"--json={RUN_VIEW_FIELDS}"]
+            elif tool == "job_log":
+                argv = ["run", "view", f"--job={args['job']}", f"--repo={args['repo']}", "--log-failed" if args.get("failedOnly", True) else "--log"]
             elif tool == "pr_review":
                 argv = ["api", f"repos/{args['repo']}/pulls/{args['number']}/reviews", "--method=POST", "--input=-", f"--jq={PR_REVIEW_JQ}"]
                 comments = [{"path": c["path"], "line": c["line"], "side": c.get("side", "RIGHT"), "body": c["body"]} for c in args.get("comments", [])]
@@ -343,16 +357,31 @@ let
             return {"schemaVersion": 1, "tool": tool, "status": status, "argv": list(argv), "exitCode": exit_code, "durationMs": duration, "stdout": out or blank, "stderr": err or blank, "jsonParsed": parsed, "data": data, "error": error}
 
         @staticmethod
-        async def _drain(stream):
+        async def _drain(stream, tail=False):
             data = bytearray()
             discarded = 0
             while True:
                 chunk = await stream.read(8192)
                 if not chunk:
                     break
+                if tail:
+                    data.extend(chunk)
+                    if len(data) > 2 * LIMIT:
+                        discarded += len(data) - LIMIT
+                        del data[:-LIMIT]
+                    continue
                 room = max(0, LIMIT - len(data))
                 data.extend(chunk[:room])
                 discarded += max(0, len(chunk) - room)
+            if tail and len(data) > LIMIT:
+                discarded += len(data) - LIMIT
+                del data[:-LIMIT]
+            if tail and discarded:
+                skip = 0
+                while skip < min(3, len(data)) and data[skip] & 0xC0 == 0x80:
+                    skip += 1
+                discarded += skip
+                del data[:skip]
             raw = bytes(data)
             try:
                 text = raw.decode("utf-8")
@@ -407,7 +436,19 @@ let
             timeout = args.get("timeoutSeconds", DEFAULT_TIMEOUT)
             if tool == "pr_wait":
                 return await self.wait(args, argv, timeout, started)
-            return await self.run(tool, argv, stdin, timeout, started)
+            result = await self.run(tool, argv, stdin, timeout, started)
+            if tool in TAIL_OUTPUT and result["status"] == "ok":
+                result["stdout"] = self.last_lines(result["stdout"], args.get("lines", DEFAULT_LOG_LINES))
+            return result
+
+        @staticmethod
+        def last_lines(out, count):
+            lines = out["text"].splitlines()
+            if len(lines) <= count:
+                return out
+            kept = "\n".join(lines[-count:])
+            size = len(kept.encode("utf-8"))
+            return {**out, "text": kept, "capturedBytes": size, "discardedBytes": out["discardedBytes"] + out["capturedBytes"] - size, "truncated": True}
 
         async def wait(self, args, argv, timeout, started):
             deadline = started + args.get("waitSeconds", DEFAULT_WAIT)
@@ -434,7 +475,7 @@ let
                 temp = tempfile.mkdtemp(prefix="gh-mcp-")
                 try:
                     process = await asyncio.create_subprocess_exec(self.gh, *argv, cwd=temp, env=self.environment(temp), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
-                    tasks = [asyncio.create_task(self._drain(process.stdout)), asyncio.create_task(self._drain(process.stderr)), asyncio.create_task(self._feed(process.stdin, (stdin or "").encode("utf-8")))]
+                    tasks = [asyncio.create_task(self._drain(process.stdout, tool in TAIL_OUTPUT)), asyncio.create_task(self._drain(process.stderr)), asyncio.create_task(self._feed(process.stdin, (stdin or "").encode("utf-8")))]
                     status = "ok"
                     try:
                         await asyncio.wait_for(asyncio.shield(process.wait()), timeout)
@@ -448,7 +489,7 @@ let
                     out, err = [task.result() if task.done() and not task.cancelled() and task.exception() is None else blank for task in tasks[:2]]
                     code = process.returncode
                     if status == "ok" and code not in OK_EXIT.get(tool, (0,)): status = "execution_error"
-                    elif status == "ok" and (out["truncated"] or err["truncated"]): status = "truncated"
+                    elif status == "ok" and ((out["truncated"] and tool not in TAIL_OUTPUT) or err["truncated"]): status = "truncated"
                     elif status == "ok" and (not out["encodingValid"] or not err["encodingValid"]): status = "invalid_output"
                     data = None
                     parsed = False
