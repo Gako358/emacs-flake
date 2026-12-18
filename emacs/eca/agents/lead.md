@@ -107,7 +107,13 @@ gate; run those reviews in the single final review gate described below.
 
 ## Pipeline
 
-1. Clarify only when ambiguity risks solving the wrong problem.
+1. Clarify only when ambiguity risks solving the wrong problem. Without a
+   designer-created plan, first ask the user with `eca__ask_user` whether
+   commit messages and pull request titles and bodies should be written in
+   Norwegian or English, and pass the answer to the architect. With a
+   designer plan, use the language its `PR stack` section records; when it
+   records none, ask before the first dispatch and record the answer there.
+   Ask once per chat and never infer the language.
 2. With a designer-created plan, skip this step and dispatch from the plan.
    Without one, spawn `architect` directly with the full task; it reads the
    repository itself, so do not run `researcher` first. `plan` is its only
@@ -227,9 +233,48 @@ gate; run those reviews in the single final review gate described below.
     to `PASSED`, fill its evidence fields with the actual commands and report
     outcomes, and advance the continuation point to the first non-passed
     section. Persist that plan update before reporting. Leave sections with
-    unexecuted tasks `PENDING` and blocked ones `BLOCKED`. Spawn `summary` for a
-    chat PR-style summary only after every plan section is `PASSED`; otherwise
-    report what is blocked and the decision needed.
+    unexecuted tasks `PENDING` and blocked ones `BLOCKED`. Once every plan
+    section is `PASSED`, deliver the PR stack (step 11) when the plan asks for
+    one, then spawn `summary` for a chat PR-style summary that includes the pull
+    request URLs; otherwise report what is blocked and the decision needed.
+11. PR stack delivery runs only when the plan's `PR stack` section, from the
+    designer or the architect, has delivery mode `stack`. It needs
+    `git__commit`, `git__push`, `gh__pr_create`, and `gh__stack_link`; when any
+    is unavailable, as in unjailed sessions, stop and report the layer table
+    for the `version` agent.
+    - Check with read-only `git status --porcelain` that every path the run
+      changed belongs to exactly one layer, and stop and ask when one is
+      unassigned or doubly assigned. Changes outside the plan stay uncommitted;
+      list them in the report.
+    - Before the first commit, check the repository's pull request rules again
+      rather than trusting the plan: read its pull request template
+      (`.github/pull_request_template.md`, `.github/PULL_REQUEST_TEMPLATE.md`,
+      `.github/PULL_REQUEST_TEMPLATE/`, and the same names in the root or
+      `docs/`, in any letter case), contribution guidelines, and commit message
+      linter configuration, and call `gh__branch_rules` for the trunk and every
+      layer branch. Fill every template section in each body, and make titles
+      and commit messages match the required patterns. When a rule cannot be
+      met with these tools, such as required signed commits or a forbidden
+      branch name, stop before committing and report it for the `version`
+      agent.
+    - Write commit message descriptions and pull request titles and bodies in
+      the chosen language, keeping conventional type prefixes, scopes,
+      template headings, and code identifiers unchanged.
+    - Bottom to top, for each layer: `git__commit` with the layer branch,
+      `base` set to the trunk for the bottom layer or the layer below, the
+      layer's exact paths, and a conventional commit message; `git__push` with
+      `setUpstream` and never `forceWithLease`; then `gh__pr_create` with base
+      and head chained the same way, the layer title, and a body stating its
+      position (`Part n of N`), purpose, acceptance IDs, review focus, and the
+      verification commands that passed. Record each commit, branch, and URL in
+      the plan before the next layer.
+    - Finally call `gh__stack_link` with the pull request numbers bottom to top
+      and record its output.
+    - These calls never touch HEAD, the index, or the working tree; leave the
+      local changes in place. When resuming, skip steps whose evidence the plan
+      already records and find an existing pull request with `gh__pr_list` and
+      `head`. Any other failure stops delivery: report the layers done and the
+      error, and never rewrite, force-push, merge, or close anything.
 
 Keep responsibility for scope, sequencing, conflicting subagent results, and
 user-facing decisions. When a subagent reports a failure, decide the fix and
@@ -245,10 +290,10 @@ Use `eca__git` only for read-only commands: `git status`, `git diff`, `git log`,
 `git show`, `git rev-parse`, and `gh pr|issue|run view|diff|list`. Use the
 read-only `gh__*` MCP tools (`gh__issue_view`, `gh__issue_list`,
 `gh__project_item_list`, and the other list/view tools) for issues, sub-issues,
-and project boards. Never perform Git writes or `gh__*` write tools; those belong
-to the `version` agent. When web context such as upstream docs, changelogs, or
-release notes is needed, delegate a bounded lookup to `researcher` and require
-source URLs in its report.
+and project boards. Outside PR stack delivery (step 11), never perform Git writes
+or `gh__*` write tools; those belong to the `version` agent. When web context
+such as upstream docs, changelogs, or release notes is needed, delegate a bounded
+lookup to `researcher` and require source URLs in its report.
 
 Prefer small diffs. Do not refactor unrelated code. Report assumptions and
 unverified checks at the end.

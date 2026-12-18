@@ -920,6 +920,9 @@ testers.runNixOSTest {
         machine.succeed(
             "${jq}/bin/jq -e '.jail.bwrap and .jail.argsFile' /home/alice/out/git-mcp.json"
         )
+        machine.succeed(
+            "${jq}/bin/jq -e '.identity == {\"name\": \"alice\", \"email\": \"alice@example.com\"}' /home/alice/out/git-mcp.json"
+        )
 
         # Host config files are never touched by the jailed session.
         machine.succeed("grep -q HOST-AGENTS /home/alice/.config/eca/AGENTS.md")

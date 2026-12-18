@@ -11,6 +11,7 @@ let
     import json
     import os
     import re
+    import secrets
     import shutil
     import signal
     import sys
@@ -35,11 +36,25 @@ let
         re.compile(rf"^ssh://git@github\.com(?::22)?/({OWNER_RE})/({REPO_RE})$"),
         re.compile(rf"^https://github\.com/({OWNER_RE})/({REPO_RE})$"),
     )
-    TOOLS = ("fetch", "push")
+    PATH_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+    IDENTITY_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f<>]")
+    TOOLS = ("fetch", "push", "commit")
+    DESCRIPTIONS = {
+        "fetch": "Fetch all branches from a GitHub remote",
+        "push": "Push a local branch to a GitHub remote",
+        "commit": "Commit the working-tree state of paths onto branch, creating branch from base when it does not exist; HEAD, the index and the working tree are left untouched and hooks do not run",
+    }
+    TOOL_ARGS = {
+        "fetch": {"remote", "tags"},
+        "push": {"remote", "branch", "remoteBranch", "forceWithLease", "setUpstream"},
+        "commit": {"branch", "base", "paths", "message"},
+    }
     LIMIT = 65536
     CLEANUP = 2.0
     MAX_TIMEOUT = 600
-    DEFAULT_TIMEOUT = {"fetch": 120, "push": 120}
+    MAX_PATHS = 1000
+    MAX_MESSAGE = 65536
+    DEFAULT_TIMEOUT = {"fetch": 120, "push": 120, "commit": 60}
     # ECA abandons a tool call after 120s without a response or progress notification.
     HEARTBEAT = 15.0
 
@@ -58,11 +73,17 @@ let
         return None
 
 
+    def valid_path(raw):
+        if not isinstance(raw, str) or not 1 <= len(raw) <= 1024 or PATH_CONTROL.search(raw) or "\\" in raw or raw.startswith("/"):
+            return False
+        return all(part not in ("", ".", "..") and part.lower() != ".git" for part in raw.split("/"))
+
+
     class GitMcp:
         def __init__(self, config: dict[str, Any], git: str, ssh: str, true_bin: str, false_bin: str):
             if not isinstance(config, dict):
                 raise ValueError("invalid config")
-            allowed = {"repos", "owners", "knownHosts", "sshAuthSock", "jail"}
+            allowed = {"repos", "owners", "knownHosts", "sshAuthSock", "jail", "identity"}
             required = {"repos", "owners", "knownHosts"}
             if set(config) - allowed or not required <= set(config):
                 raise ValueError("invalid config")
@@ -95,6 +116,13 @@ let
             if ssh_auth_sock is not None and (not isinstance(ssh_auth_sock, str) or not ssh_auth_sock.startswith("/") or CONTROL.search(ssh_auth_sock)):
                 raise ValueError("invalid sshAuthSock")
             self.ssh_auth_sock = ssh_auth_sock
+            identity = config.get("identity")
+            if identity is not None and (
+                not isinstance(identity, dict) or set(identity) != {"name", "email"}
+                or any(not isinstance(v, str) or not 1 <= len(v) <= 256 or not v.strip() or IDENTITY_FORBIDDEN.search(v) for v in identity.values())
+            ):
+                raise ValueError("invalid identity")
+            self.identity = identity
             jail = config.get("jail")
             if jail is not None:
                 if not isinstance(jail, dict) or set(jail) != {"bwrap", "argsFile"}:
@@ -123,12 +151,19 @@ let
         def schema(self, tool: str) -> dict[str, Any]:
             props: dict[str, Any] = {
                 "root": {"type": "string", "enum": sorted(self.roots)},
-                "remote": {"type": "string", "pattern": REMOTE_RE.pattern, "maxLength": 64},
                 "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT},
             }
             required: list[str] = []
+            if tool != "commit":
+                props["remote"] = {"type": "string", "pattern": REMOTE_RE.pattern, "maxLength": 64}
             if tool == "fetch":
                 props["tags"] = {"type": "boolean"}
+            elif tool == "commit":
+                props["branch"] = {"type": "string", "maxLength": 200}
+                props["base"] = {"type": "string", "maxLength": 200}
+                props["paths"] = {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 1024}, "minItems": 1, "maxItems": MAX_PATHS, "uniqueItems": True}
+                props["message"] = {"type": "string", "minLength": 1, "maxLength": MAX_MESSAGE}
+                required = ["branch", "paths", "message"]
             else:
                 props["branch"] = {"type": "string", "maxLength": 200}
                 props["remoteBranch"] = {"type": "string", "maxLength": 200}
@@ -137,9 +172,9 @@ let
                 required = ["branch"]
             return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
 
-        def envelope(self, tool, root=None, status="ok", argv=(), exit_code=None, duration=0, out=None, err=None, error=None):
+        def envelope(self, tool, root=None, status="ok", argv=(), exit_code=None, duration=0, out=None, err=None, error=None, data=None):
             blank = {"text": "", "capturedBytes": 0, "discardedBytes": 0, "truncated": False, "encodingValid": True}
-            return {"schemaVersion": 1, "tool": tool, "root": root, "status": status, "argv": list(argv), "exitCode": exit_code, "durationMs": duration, "stdout": out or blank, "stderr": err or blank, "error": error}
+            return {"schemaVersion": 1, "tool": tool, "root": root, "status": status, "argv": list(argv), "exitCode": exit_code, "durationMs": duration, "stdout": out or blank, "stderr": err or blank, "data": data, "error": error}
 
         def _root(self, args):
             if "root" not in args:
@@ -176,16 +211,34 @@ let
         async def validate(self, tool, args):
             if not isinstance(args, dict):
                 return None, None, "invalid_arguments"
-            allowed = {"root", "remote", "timeoutSeconds"} | ({"tags"} if tool == "fetch" else {"branch", "remoteBranch", "forceWithLease", "setUpstream"})
-            if set(args) - allowed:
+            if set(args) - ({"root", "timeoutSeconds"} | TOOL_ARGS[tool]):
                 return None, None, "invalid_arguments"
             timeout = args.get("timeoutSeconds", DEFAULT_TIMEOUT[tool])
             if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= MAX_TIMEOUT:
                 return None, None, "invalid_arguments"
+            parsed: dict[str, Any] = {"timeoutSeconds": timeout}
+            if tool == "commit":
+                branch, base, paths, message = args.get("branch"), args.get("base"), args.get("paths"), args.get("message")
+                if not isinstance(branch, str) or not BRANCH_RE.fullmatch(branch):
+                    return None, None, "invalid_arguments"
+                if base is not None and (not isinstance(base, str) or not BRANCH_RE.fullmatch(base)):
+                    return None, None, "invalid_arguments"
+                if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_PATHS or not all(valid_path(p) for p in paths) or len(set(paths)) != len(paths):
+                    return None, None, "invalid_arguments"
+                if not isinstance(message, str) or not message.strip() or len(message) > MAX_MESSAGE or CONTROL.search(message):
+                    return None, None, "invalid_arguments"
+                parsed.update({"branch": branch, "base": base, "paths": paths, "message": message})
+                root, error = self._root(args)
+                if error:
+                    return root, None, error
+                for ref in (branch, base):
+                    if ref is not None and not await self._check_ref_format(ref):
+                        return root, None, "invalid_arguments"
+                return root, parsed, None
             remote = args.get("remote", "origin")
             if not isinstance(remote, str) or not REMOTE_RE.fullmatch(remote):
                 return None, None, "invalid_arguments"
-            parsed: dict[str, Any] = {"remote": remote, "timeoutSeconds": timeout}
+            parsed["remote"] = remote
             if tool == "fetch":
                 tags = args.get("tags", False)
                 if not isinstance(tags, bool):
@@ -215,7 +268,7 @@ let
                     return root, None, "invalid_arguments"
             return root, parsed, None
 
-        def _env(self, commonDir, home):
+        def _env(self, commonDir, home, network=False):
             env = {
                 "PATH": os.path.dirname(self.git) + ":" + os.path.dirname(self.ssh),
                 "HOME": home,
@@ -235,7 +288,7 @@ let
             }
             if commonDir is not None:
                 env["GIT_COMMON_DIR"] = commonDir
-            if self.ssh_auth_sock:
+            if self.ssh_auth_sock and network:
                 env["SSH_AUTH_SOCK"] = self.ssh_auth_sock
             return env
 
@@ -288,9 +341,10 @@ let
                             task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
 
-        async def _exec(self, argv, commonDir, timeout):
+        async def _exec(self, argv, commonDir, timeout, extra_env=None, network=False):
             home = "/tmp" if self.jail_args is not None else tempfile.mkdtemp(prefix="git-mcp-")
-            env = self._env(commonDir, home)
+            env = self._env(commonDir, home, network)
+            env.update(extra_env or {})
             try:
                 if self.jail_args is not None:
                     full = [self.bwrap, *self.jail_args, "--clearenv"]
@@ -359,6 +413,66 @@ let
                     return result
             return result
 
+        async def _commit(self, root, parsed, started):
+            repo = self.roots[root]
+            gitDir, commonDir = repo["gitDir"], repo["commonDir"]
+            branch, base, timeout = parsed["branch"], parsed["base"], parsed["timeoutSeconds"]
+            harden = self._harden(gitDir, root)
+
+            def finish(status, result=None, data=None):
+                duration = int((time.monotonic() - started) * 1000)
+                error = None if status == "ok" else {"message": status}
+                if result is None:
+                    return self.envelope("commit", root, status, duration=duration, error=error, data=data)
+                return self.envelope("commit", root, status, result["argv"], result["exitCode"], duration, result["stdout"], result["stderr"], error, data)
+
+            head = await self._exec(harden + ["symbolic-ref", "--quiet", "HEAD"], commonDir, 30)
+            if head["status"] == "ok" and head["stdout"]["text"].strip() == f"refs/heads/{branch}":
+                return finish("branch_checked_out")
+            parent = await self._rev_parse(gitDir, root, commonDir, f"refs/heads/{branch}^{{commit}}")
+            if parent is not None and base is not None:
+                return finish("branch_exists")
+            # An empty old value makes update-ref refuse to overwrite a branch created concurrently.
+            expected = parent or ""
+            if parent is None:
+                if base is None:
+                    return finish("unknown_branch")
+                for ref in (f"refs/heads/{base}^{{commit}}", f"refs/remotes/{base}^{{commit}}"):
+                    parent = await self._rev_parse(gitDir, root, commonDir, ref)
+                    if parent is not None:
+                        break
+                if parent is None:
+                    return finish("unknown_base")
+            index = os.path.join(gitDir, f"git-mcp-commit-{secrets.token_hex(8)}.index")
+            indexEnv = {"GIT_INDEX_FILE": index}
+            try:
+                for step in (["read-tree", parent], ["--literal-pathspecs", "add", "--all", "--", *parsed["paths"]], ["write-tree"]):
+                    result = await self._exec(harden + step, commonDir, timeout, indexEnv)
+                    if result["status"] != "ok":
+                        return finish("execution_error", result)
+                tree = result["stdout"]["text"].strip()
+                if tree == await self._rev_parse(gitDir, root, commonDir, f"{parent}^{{tree}}"):
+                    return finish("nothing_to_commit", result)
+                identityEnv = {}
+                if self.identity is not None:
+                    for role in ("AUTHOR", "COMMITTER"):
+                        identityEnv[f"GIT_{role}_NAME"] = self.identity["name"]
+                        identityEnv[f"GIT_{role}_EMAIL"] = self.identity["email"]
+                result = await self._exec(harden + ["commit-tree", "--no-gpg-sign", "-p", parent, "-m", parsed["message"], tree], commonDir, timeout, identityEnv)
+                if result["status"] != "ok":
+                    return finish("execution_error", result)
+                commit = result["stdout"]["text"].strip()
+                result = await self._exec(harden + ["update-ref", "-m", "git-mcp commit", f"refs/heads/{branch}", commit, expected], commonDir, timeout)
+                if result["status"] != "ok":
+                    return finish("execution_error", result)
+                return finish("ok", result, {"branch": branch, "commit": commit, "parent": parent, "tree": tree})
+            finally:
+                for path in (index, index + ".lock"):
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        pass
+
         async def execute(self, tool, args):
             started = time.monotonic()
             if tool not in TOOLS:
@@ -368,6 +482,8 @@ let
                 return self.envelope(tool, root, invalid, duration=int((time.monotonic() - started) * 1000), error={"message": invalid})
             lock = self.locks.setdefault(root, asyncio.Lock())
             async with lock:
+                if tool == "commit":
+                    return await self._commit(root, parsed, started)
                 repo = self.roots[root]
                 gitDir, commonDir = repo["gitDir"], repo["commonDir"]
                 raw = await self._git_config_get(commonDir, parsed["remote"])
@@ -383,7 +499,7 @@ let
                     return self.envelope(tool, root, "url_rewrite_configured", duration=int((time.monotonic() - started) * 1000), error={"message": "url_rewrite_configured"})
                 if tool == "fetch":
                     argv = self._harden(gitDir, root) + ["fetch", "--no-recurse-submodules", "--prune"] + ([] if parsed["tags"] else ["--no-tags"]) + [canonical, f"+refs/heads/*:refs/remotes/{parsed['remote']}/*"] + (["refs/tags/*:refs/tags/*"] if parsed["tags"] else [])
-                    result = await self._exec(argv, commonDir, parsed["timeoutSeconds"])
+                    result = await self._exec(argv, commonDir, parsed["timeoutSeconds"], network=True)
                     return self.envelope(tool, root, result["status"], result["argv"], result["exitCode"], int((time.monotonic() - started) * 1000), result["stdout"], result["stderr"], None if result["status"] == "ok" else {"message": result["status"]})
                 branch, remote_branch = parsed["branch"], parsed["remoteBranch"]
                 sha = await self._rev_parse(gitDir, root, commonDir, f"refs/heads/{branch}^{{commit}}")
@@ -395,7 +511,7 @@ let
                     if exp is None:
                         return self.envelope(tool, root, "no_remote_tracking_ref", duration=int((time.monotonic() - started) * 1000), error={"message": "no_remote_tracking_ref"})
                 argv = self._harden(gitDir, root) + ["push", "--porcelain", "--no-verify"] + ([f"--force-with-lease=refs/heads/{remote_branch}:{exp}"] if parsed["forceWithLease"] else []) + [canonical, f"{sha}:refs/heads/{remote_branch}"]
-                result = await self._exec(argv, commonDir, parsed["timeoutSeconds"])
+                result = await self._exec(argv, commonDir, parsed["timeoutSeconds"], network=True)
                 if result["status"] == "ok":
                     updateResult = await self._update_ref(gitDir, root, commonDir, f"refs/remotes/{parsed['remote']}/{remote_branch}", sha)
                     if updateResult["status"] != "ok":
@@ -418,7 +534,7 @@ let
 
     def make_server(app):
         async def list_tools(ctx, params):
-            return ListToolsResult(tools=[Tool(name=t, description="Git fetch and push", input_schema=app.schema(t)) for t in TOOLS])
+            return ListToolsResult(tools=[Tool(name=t, description=DESCRIPTIONS[t], input_schema=app.schema(t)) for t in TOOLS])
 
         async def call_tool(ctx, params):
             if params.name not in TOOLS:

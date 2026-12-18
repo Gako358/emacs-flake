@@ -277,7 +277,7 @@ let
       jq -e '.toolCall.shellCommand.args == ["-c"]' "$on_eca_config" >/dev/null
       jq -e '.toolCall.shellCommand.path | endswith("/bin/eca-jail-shell")' "$on_eca_config" >/dev/null
       jq -e '.hooks["jail-path-guard"].type == "preToolCall"' "$on_eca_config" >/dev/null
-      jq -e '.hooks["version-git-mcp-approval"].matcher == "git__push"' "$on_eca_config" >/dev/null
+      jq -e '.hooks["version-git-mcp-approval"].matcher == "git__(push|commit)"' "$on_eca_config" >/dev/null
       jq -e '.toolCall.approval.allow.git__fetch == {}' "$on_eca_config" >/dev/null
       jq -e --arg s "$SOCAT" '.mcpServers.nix.command == $s' "$on_eca_config" >/dev/null
       jq -e '.mcpServers.nix.args | index("UNIX-CONNECT:/run/eca-jail/mcp/nix.sock") != null' "$on_eca_config" >/dev/null

@@ -163,6 +163,7 @@ let
       gh__repo_tree = { };
       gh__repo_file = { };
       gh__code_search = { };
+      gh__branch_rules = { };
     };
     hooks.pr-review-approval = {
       type = "preToolCall";
@@ -170,6 +171,13 @@ let
       visible = false;
       description = "Auto-approve PR reviews posted by the version agent and COMMENT reviews posted by the watcher agent";
       actions = [ { type = "shell"; file = "${ecaHooks.prReviewApproval}/bin/eca-pr-review-approval"; } ];
+    };
+    hooks.gh-stack-approval = {
+      type = "preToolCall";
+      matcher = "gh__(pr_create|stack_link)";
+      visible = false;
+      description = "Auto-approve pull request and stack creation by the lead and version agents";
+      actions = [ { type = "shell"; file = "${ecaHooks.ghStackApproval}/bin/eca-gh-stack-approval"; } ];
     };
   };
   busManaged = cfg.eca.settings != null && cfg.eca.agentBus.enable;
@@ -213,9 +221,9 @@ let
     toolCall.approval.allow.git__fetch = { };
     hooks.version-git-mcp-approval = {
       type = "preToolCall";
-      matcher = "git__push";
+      matcher = "git__(push|commit)";
       visible = false;
-      description = "Auto-approve version-agent git__push calls";
+      description = "Auto-approve git__push and git__commit calls by the version agent and non-force calls by the lead agent";
       actions = [ { type = "shell"; file = "${ecaHooks.gitMcpApproval}/bin/eca-version-git-mcp-approval"; } ];
     };
   };

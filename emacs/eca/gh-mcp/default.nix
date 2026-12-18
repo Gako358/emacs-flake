@@ -1,4 +1,4 @@
-{ python3Packages, gh, cacert, makeWrapper, writeTextFile }:
+{ python3Packages, gh, gh-stack, cacert, makeWrapper, writeTextFile }:
 let
   python = python3Packages.python.withPackages (ps: [ ps.mcp ]);
   serverSource = writeTextFile {
@@ -101,20 +101,25 @@ let
         "job_log": ("Show the last lines of a GitHub Actions job log as stdout text, only failed steps unless failedOnly is false; job is the ID after /job/ in a check link", {**REPO_ARG, "job": "id", "failedOnly": "bool", "lines": "lines"}, ["repo", "job"]),
         "pr_wait": ("Wait until a pull request's head commit no longer starts with sinceHead or it is no longer open", {**ISSUE_ARG, "sinceHead": "sha", "waitSeconds": "wait"}, ["repo", "number", "sinceHead"]),
         "pr_review": ("Submit a review on a pull request at commitId; event is COMMENT (default), APPROVE or REQUEST_CHANGES, with optional inline comments on diff lines", {**ISSUE_ARG, "commitId": "fullsha", "event": "reviewevent", "body": "text", "comments": "reviewcomments"}, ["repo", "number", "commitId", "body"]),
+        "pr_create": ("Open a pull request from an already pushed head branch into base; for a stack, base is the branch of the layer below", {**REPO_ARG, "base": "branch", "head": "branch", "title": "line", "body": "text", "draft": "bool"}, ["repo", "base", "head", "title", "body"]),
+        "stack_link": ("Link open pull requests, ordered bottom to top, into a GitHub stack; pull requests already in the stack are kept", {**REPO_ARG, "pulls": "pulls"}, ["repo", "pulls"]),
         "repo_tree": ("List file paths of a repository at commit ref, optionally only those under prefix", {**REPO_ARG, "ref": "sha", "prefix": "repopath"}, ["repo", "ref"]),
         "repo_file": ("Show one file of a repository at commit ref as raw stdout text", {**REPO_ARG, "ref": "sha", "path": "repopath"}, ["repo", "ref", "path"]),
         "code_search": ("Search code on a repository's default branch with GitHub code search syntax", {**REPO_ARG, "query": "line", "limit": "limit"}, ["repo", "query"]),
+        "branch_rules": ("List the active repository and organization ruleset rules that apply to a branch name, such as pull request, commit message pattern, signed commit and required check rules", {**REPO_ARG, "branch": "branch"}, ["repo", "branch"]),
     }
     TOOLS = tuple(SPECS)
-    URL_OUTPUT = {"issue_create", "issue_edit", "issue_comment", "issue_comment_edit"}
-    NO_DATA = {"issue_close", "issue_reopen", "pr_diff", "repo_file", "job_log"}
+    URL_OUTPUT = {"issue_create", "issue_edit", "issue_comment", "issue_comment_edit", "pr_create"}
+    NO_DATA = {"issue_close", "issue_reopen", "pr_diff", "repo_file", "job_log", "stack_link"}
+    STACK_TOOLS = {"stack_link"}
     OK_EXIT = {"pr_checks": (0, 1, 8)}
     TAIL_OUTPUT = {"job_log"}
 
 
     class GhMcp:
-        def __init__(self, config: dict[str, Any], gh: str):
+        def __init__(self, config: dict[str, Any], gh: str, gh_stack: str):
             self.gh = str(Path(gh).resolve())
+            self.gh_stack = str(Path(gh_stack).resolve())
             owners = config["owners"]
             if any(not isinstance(o, str) or not OWNER.fullmatch(o) for o in owners):
                 raise ValueError("invalid owner")
@@ -132,6 +137,7 @@ let
                 "id": {"type": "integer", "minimum": 1, "maximum": MAX_ID},
                 "lines": {"type": "integer", "minimum": 1, "maximum": MAX_LOG_LINES},
                 "ints": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": MAX_INT}, "minItems": 1, "maxItems": 50, "uniqueItems": True},
+                "pulls": {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": MAX_INT}, "minItems": 2, "maxItems": 50, "uniqueItems": True},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 500},
                 "line": line,
                 "names": {"type": "array", "items": name, "minItems": 1, "maxItems": 20, "uniqueItems": True},
@@ -163,8 +169,8 @@ let
         def valid_value(kind, value):
             if kind in {"int", "limit", "id", "lines"}:
                 return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= {"int": MAX_INT, "limit": 500, "id": MAX_ID, "lines": MAX_LOG_LINES}[kind]
-            if kind == "ints":
-                return isinstance(value, list) and 1 <= len(value) <= 50 and len(set(value)) == len(value) and all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_INT for v in value)
+            if kind in {"ints", "pulls"}:
+                return isinstance(value, list) and (1 if kind == "ints" else 2) <= len(value) <= 50 and len(set(value)) == len(value) and all(isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_INT for v in value)
             if kind == "bool":
                 return isinstance(value, bool)
             if kind == "float":
@@ -237,6 +243,8 @@ let
             if tool == "issue_edit" and not any(key in args for key in EDIT_KEYS):
                 return "invalid_arguments"
             if tool == "pr_review" and not args["body"].strip():
+                return "invalid_arguments"
+            if tool == "pr_create" and args["base"] == args["head"]:
                 return "invalid_arguments"
             if tool == "project_item_edit":
                 chosen = [key for key in VALUE_KEYS if key in args]
@@ -332,6 +340,13 @@ let
                 argv = ["api", f"repos/{args['repo']}/pulls/{args['number']}/reviews", "--method=POST", "--input=-", f"--jq={PR_REVIEW_JQ}"]
                 comments = [{"path": c["path"], "line": c["line"], "side": c.get("side", "RIGHT"), "body": c["body"]} for c in args.get("comments", [])]
                 stdin = json.dumps({"commit_id": args["commitId"], "event": args.get("event", "COMMENT"), "body": args["body"], "comments": comments})
+            elif tool == "pr_create":
+                argv = ["pr", "create", f"--repo={args['repo']}", f"--base={args['base']}", f"--head={args['head']}", f"--title={args['title']}", "--body-file=-"]
+                stdin = args["body"]
+                if args.get("draft"): argv.append("--draft")
+            elif tool == "stack_link":
+                # URLs, unlike bare numbers, are never reinterpreted as branch names to push.
+                argv = ["link", "--", *(f"https://github.com/{args['repo']}/pull/{n}" for n in args["pulls"])]
             elif tool == "repo_tree":
                 paths = '.tree[]|select(.type=="blob")|.path'
                 if "prefix" in args: paths += f"|select(startswith({json.dumps(args['prefix'])}))"
@@ -340,6 +355,8 @@ let
                 argv = ["api", f"repos/{args['repo']}/contents/{quote(args['path'], safe='/')}?ref={args['ref']}", "--header=Accept: application/vnd.github.raw+json"]
             elif tool == "code_search":
                 argv = ["search", "code", f"--repo={args['repo']}", f"--limit={args.get('limit', 30)}", f"--json={CODE_SEARCH_FIELDS}", "--", args["query"]]
+            elif tool == "branch_rules":
+                argv = ["api", f"repos/{args['repo']}/rules/branches/{args['branch']}?per_page=100"]
             else:
                 argv = ["project", "item-edit", str(args["number"]), f"--owner={args['owner']}", f"--url={args['url']}", f"--field={args['field']}"]
                 if "value" in args: argv.append(f"--value={args['value']}")
@@ -422,8 +439,10 @@ let
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
-        def environment(self, temp):
+        def environment(self, temp, repo=None):
             env = {key: os.environ[key] for key in INHERITED_ENV if key in os.environ}
+            if repo is not None:
+                env["GH_REPO"] = repo
             env.update({"PATH": os.path.dirname(self.gh), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": temp, "GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_SPINNER_DISABLED": "1", "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0", "SSL_CERT_FILE": "__CACERT__"})
             return env
 
@@ -436,7 +455,7 @@ let
             timeout = args.get("timeoutSeconds", DEFAULT_TIMEOUT)
             if tool == "pr_wait":
                 return await self.wait(args, argv, timeout, started)
-            result = await self.run(tool, argv, stdin, timeout, started)
+            result = await self.run(tool, argv, stdin, timeout, started, args.get("repo") if tool in STACK_TOOLS else None)
             if tool in TAIL_OUTPUT and result["status"] == "ok":
                 result["stdout"] = self.last_lines(result["stdout"], args.get("lines", DEFAULT_LOG_LINES))
             return result
@@ -467,14 +486,15 @@ let
                     return {**result, "data": {**pr, "changed": changed, "polls": polls}}
                 await asyncio.sleep(min(POLL_SECONDS, remaining))
 
-        async def run(self, tool, argv, stdin, timeout, started):
+        async def run(self, tool, argv, stdin, timeout, started, repo=None):
             elapsed = lambda: int((time.monotonic() - started) * 1000)
+            program = self.gh_stack if tool in STACK_TOOLS else self.gh
             async with self.lock:
                 process = None
                 tasks = []
                 temp = tempfile.mkdtemp(prefix="gh-mcp-")
                 try:
-                    process = await asyncio.create_subprocess_exec(self.gh, *argv, cwd=temp, env=self.environment(temp), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
+                    process = await asyncio.create_subprocess_exec(program, *argv, cwd=temp, env=self.environment(temp, repo), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, start_new_session=True)
                     tasks = [asyncio.create_task(self._drain(process.stdout, tool in TAIL_OUTPUT)), asyncio.create_task(self._drain(process.stderr)), asyncio.create_task(self._feed(process.stdin, (stdin or "").encode("utf-8")))]
                     status = "ok"
                     try:
@@ -502,7 +522,7 @@ let
                             parsed = True
                         except json.JSONDecodeError:
                             status = "invalid_output"
-                    return self.envelope(tool, status, [self.gh, *argv], code, elapsed(), out, err, parsed, data, None if status == "ok" else {"message": status})
+                    return self.envelope(tool, status, [program, *argv], code, elapsed(), out, err, parsed, data, None if status == "ok" else {"message": status})
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
@@ -538,8 +558,8 @@ let
         return Server("gh-mcp", on_list_tools=list_tools, on_call_tool=call_tool)
 
 
-    async def main(config, gh):
-        app = GhMcp(config, gh)
+    async def main(config, gh, gh_stack):
+        app = GhMcp(config, gh, gh_stack)
         server = make_server(app)
         async with stdio_server() as streams:
             await server.run(streams[0], streams[1], server.create_initialization_options())
@@ -552,7 +572,7 @@ let
         with open(ns.config, encoding="utf-8") as f: config = json.load(f)
         if set(config) != {"owners"} or not isinstance(config["owners"], list) or not config["owners"] or any(not isinstance(x, str) or not OWNER.fullmatch(x) for x in config["owners"]) or len({x.lower() for x in config["owners"]}) != len(config["owners"]):
             raise SystemExit("invalid config")
-        asyncio.run(main(config, "__PACKAGED_GH__"))
+        asyncio.run(main(config, "__PACKAGED_GH__", "__PACKAGED_GH_STACK__"))
 
 
     if __name__ == "__main__": cli()
@@ -570,6 +590,7 @@ python3Packages.buildPythonApplication {
     install -Dm755 server.py $out/libexec/gh-mcp/server.py
     substituteInPlace $out/libexec/gh-mcp/server.py \
       --replace-fail '"__PACKAGED_GH__"' '"${gh}/bin/gh"' \
+      --replace-fail '"__PACKAGED_GH_STACK__"' '"${gh-stack}/bin/gh-stack"' \
       --replace-fail '"__CACERT__"' '"${cacert}/etc/ssl/certs/ca-bundle.crt"'
     makeWrapper ${python.interpreter} $out/bin/gh-mcp \
       --add-flags "$out/libexec/gh-mcp/server.py"

@@ -15,6 +15,8 @@ You may also perform destructive Git operations required by the requested workfl
 
 In jailed sessions, `eca__git` and the shell `git` CLI cannot reach GitHub: use `git__fetch` followed by `git rebase --autostash <upstream>` or a merge instead of `git pull`, and `git__push` (with `forceWithLease` or `setUpstream` as needed) instead of `git push`.
 
+To deliver a plan's `PR stack`, work bottom to top: commit each layer's exact paths onto its branch based on the layer below (`git__commit` with `base` in jailed sessions, otherwise `git switch -c <branch>` followed by `git add` and `git commit` of those paths), push it, and open its pull request with `gh__pr_create` against the layer below; then link them with `gh__stack_link` in stack order and record every branch, commit, and URL in the plan. Write them in the language the plan records, and first check the repository's pull request template, contribution and commit message rules, and `gh__branch_rules` for the trunk and every layer branch, filling every template section and matching every required pattern.
+
 For issue requests, before drafting or creating any issue, ask the user whether the issue should be written in Norwegian or English. Do not infer the language from the user's prompt or continue until they choose. Ask once per chat and reuse the answer for every issue, epic, sub-issue, and comment in that chat unless the user changes it. Use the selected language consistently for the title and body while retaining conventional title prefixes and code identifiers.
 
 Load the `github` skill and follow its concise issue, epic, subissue, project board, and conventional title rules. Use titles such as `fix/auth: handle expired sessions`, `feat/eca: add planning explorer`, or `chore/ci: update checks`.

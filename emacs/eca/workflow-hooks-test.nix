@@ -7,6 +7,7 @@ let
   record = hooks.record;
   verify = hooks.verify;
   gitMcpApproval = hooks.gitMcpApproval;
+  ghStackApproval = hooks.ghStackApproval;
   jailPathGuard = hooks.jailPathGuard;
 
   expectedAgents = {
@@ -485,6 +486,57 @@ assert containsAll designer [
   "shared coordination channel"
 ];
 assert !(pkgs.lib.hasInfix "tasks touching the same files are ordered by explicit dependencies" designer);
+assert containsAll designer [
+  "A `PR stack` section"
+  "set the delivery mode to `single`"
+  "set it to `stack`"
+  "Every path changed by the plan belongs to exactly one layer"
+  "Layers are a delivery grouping applied after the final gate"
+];
+assert containsAll architect [
+  "add a `PR stack` section"
+  "never add task dependencies"
+];
+assert containsAll leadNorm [
+  "PR stack delivery runs only when the plan's `PR stack` section"
+  "`git__commit`, `git__push`, `gh__pr_create`, and `gh__stack_link`"
+  "report the layer table for the `version` agent"
+  "never `forceWithLease`"
+  "call `gh__stack_link` with the pull request numbers bottom to top"
+  "never rewrite, force-push, merge, or close anything"
+  "Outside PR stack delivery (step 11), never perform Git writes"
+];
+assert containsAll agentConfigs.version.content [
+  "To deliver a plan's `PR stack`"
+  "`gh__stack_link`"
+  "in the language the plan records"
+  "`gh__branch_rules` for the trunk and every layer branch"
+];
+assert containsAll designer [
+  "always ask whether commit messages and pull request titles and bodies should be written in Norwegian or English"
+  "the chosen language for commit messages and pull requests"
+  "`.github/PULL_REQUEST_TEMPLATE/`"
+  "`gh__branch_rules` output for the trunk"
+  "required signed commits"
+];
+assert containsAll architect [
+  "commit and pull request language"
+  "`gh__branch_rules` output"
+];
+assert containsAll leadNorm [
+  "first ask the user with `eca__ask_user` whether commit messages and pull request titles and bodies should be written in Norwegian or English"
+  "use the language its `PR stack` section records"
+  "check the repository's pull request rules again rather than trusting the plan"
+  "call `gh__branch_rules` for the trunk and every layer branch"
+  "Fill every template section in each body"
+  "stop before committing and report it for the `version` agent"
+];
+assert containsAll emacsModule [ "gh__branch_rules = { };" ];
+assert containsAll (builtins.readFile ./skills/github/SKILL.md) [
+  "## Stacked pull requests"
+  "`gh__pr_create`"
+  "`gh__stack_link`"
+];
 assert containsAll leadNorm [
   "every task in its own depends-on list"
   "Section order, section dependencies, and parallel-group labels never delay a task by themselves"
@@ -1084,8 +1136,10 @@ assert pkgs.lib.hasPrefix "## Unjailed session" (builtins.readFile ./AGENTS-unja
 assert pkgs.lib.hasPrefix "### Containers" (builtins.readFile ./AGENTS-jail-docker.md);
 assert containsAll ecaElisp [ "\"eE\"  'my/eca-unjailed" ];
 assert containsAll emacsModule [
-  "matcher = \"git__push\";"
+  "matcher = \"git__(push|commit)\";"
   "bin/eca-version-git-mcp-approval"
+  "matcher = \"gh__(pr_create|stack_link)\";"
+  "bin/eca-gh-stack-approval"
   "bin/eca-jail-path-guard"
   "git__fetch = { };"
   "UNIX-CONNECT:/run/eca-jail/mcp/"
@@ -1110,10 +1164,27 @@ pkgs.runCommand "eca-workflow-hooks-test"
     ${pkgs.emacs}/bin/emacs --batch -Q -l ${privateChatRegression}
     ${pkgs.emacs}/bin/emacs --batch -Q -l ${jailRegression}
 
-    gitmcp_input() { jq -n --arg actor "$1" '{agent:$actor}'; }
-    test "$(gitmcp_input version | ${gitMcpApproval}/bin/eca-version-git-mcp-approval | jq -r .approval)" = allow
-    test -z "$(gitmcp_input lead | ${gitMcpApproval}/bin/eca-version-git-mcp-approval)"
-    test -z "$(gitmcp_input solo | ${gitMcpApproval}/bin/eca-version-git-mcp-approval)"
+    gitmcp_input() {
+      local input='{}'
+      [ "$#" -lt 2 ] || input=$2
+      jq -n --arg actor "$1" --argjson input "$input" '{agent:$actor,tool_input:$input}'
+    }
+    gitmcp_hook() { ${gitMcpApproval}/bin/eca-version-git-mcp-approval; }
+    test "$(gitmcp_input version | gitmcp_hook | jq -r .approval)" = allow
+    test "$(gitmcp_input version '{"forceWithLease":true}' | gitmcp_hook | jq -r .approval)" = allow
+    test "$(gitmcp_input lead '{"branch":"stack/one","setUpstream":true}' | gitmcp_hook | jq -r .approval)" = allow
+    test "$(gitmcp_input lead '{"branch":"stack/one","forceWithLease":false}' | gitmcp_hook | jq -r .approval)" = allow
+    test "$(gitmcp_input lead '{"branch":"stack/one","base":"main","paths":["a"],"message":"m"}' | gitmcp_hook | jq -r .approval)" = allow
+    test -z "$(gitmcp_input lead '{"branch":"stack/one","forceWithLease":true}' | gitmcp_hook)"
+    test -z "$(gitmcp_input lead '{"branch":"stack/one","forceWithLease":"yes"}' | gitmcp_hook)"
+    test -z "$(gitmcp_input solo | gitmcp_hook)"
+    test -z "$(gitmcp_input implementor | gitmcp_hook)"
+
+    stack_input() { jq -n --arg actor "$1" '{agent:$actor,tool_input:{repo:"acme/app",pulls:[1,2]}}'; }
+    test "$(stack_input lead | ${ghStackApproval}/bin/eca-gh-stack-approval | jq -r .approval)" = allow
+    test "$(stack_input version | ${ghStackApproval}/bin/eca-gh-stack-approval | jq -r .approval)" = allow
+    test -z "$(stack_input solo | ${ghStackApproval}/bin/eca-gh-stack-approval)"
+    test -z "$(stack_input implementor | ${ghStackApproval}/bin/eca-gh-stack-approval)"
 
     root_dir="$PWD/jail-root"; mkdir -p "$root_dir"
     echo ok > "$root_dir/file.txt"

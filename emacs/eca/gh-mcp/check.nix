@@ -1,4 +1,4 @@
-{ runCommand, writeText, writeTextFile, python3Packages, gh-mcp, gh, cacert }:
+{ runCommand, writeText, writeTextFile, python3Packages, gh-mcp, gh, gh-stack, cacert }:
 let
   python = python3Packages.python.withPackages (ps: [ ps.mcp ]);
   fakeGhText = ''
@@ -15,7 +15,7 @@ let
         config_path = home / ".gh-mcp-test.json"
         config = json.loads(config_path.read_text()) if config_path.is_file() else {}
         stdin = sys.stdin.read()
-        item = {"argv": sys.argv[1:], "cwd": os.getcwd(), "environment": dict(sorted(os.environ.items())), "stdin": stdin}
+        item = {"program": Path(sys.argv[0]).name, "argv": sys.argv[1:], "cwd": os.getcwd(), "environment": dict(sorted(os.environ.items())), "stdin": stdin}
         with (home / ".gh-mcp-invocations.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(item, sort_keys=True) + "\n")
         mode = config.get("mode", "json")
@@ -80,7 +80,11 @@ let
             self.fake.parent.mkdir()
             self.fake.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("fake_gh.py").read_text())
             self.fake.chmod(self.fake.stat().st_mode | stat.S_IXUSR)
-            self.app = GhMcp({"owners": ["acme", "Team-X"]}, str(self.fake))
+            self.fakeStack = self.home / "stack" / "gh-stack"
+            self.fakeStack.parent.mkdir()
+            self.fakeStack.write_text(self.fake.read_text())
+            self.fakeStack.chmod(self.fake.stat().st_mode)
+            self.app = GhMcp({"owners": ["acme", "Team-X"]}, str(self.fake), str(self.fakeStack))
 
         async def asyncTearDown(self):
             os.environ.clear()
@@ -256,6 +260,41 @@ let
                 self.assertEqual(result["status"], "ok", event)
                 self.assertEqual(json.loads(self.records()[-1]["stdin"])["event"], event)
 
+        async def test_pr_create_sends_body_on_stdin(self):
+            self.config({"mode": "text", "text": "Creating pull request\nhttps://github.com/acme/app/pull/9"})
+            result = await self.app.execute("pr_create", {"repo": "acme/app", "base": "stack/one", "head": "stack/two", "title": "--help", "body": "Layer 2 of 3\n\nDepends on #8", "draft": True})
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(result["data"], {"url": "https://github.com/acme/app/pull/9"})
+            record = self.records()[-1]
+            self.assertEqual(record["program"], "gh")
+            self.assertEqual(record["argv"], ["pr", "create", "--repo=acme/app", "--base=stack/one", "--head=stack/two", "--title=--help", "--body-file=-", "--draft"])
+            self.assertEqual(record["stdin"], "Layer 2 of 3\n\nDepends on #8")
+            await self.app.execute("pr_create", {"repo": "acme/app", "base": "main", "head": "stack/one", "title": "t", "body": ""})
+            self.assertNotIn("--draft", self.records()[-1]["argv"])
+            self.assertNotIn("GH_REPO", self.records()[-1]["environment"])
+
+        async def test_stack_link_runs_gh_stack_with_pull_request_urls(self):
+            self.config({"mode": "text", "text": "Created stack with 3 PRs (stack #4)"})
+            result = await self.app.execute("stack_link", {"repo": "acme/app", "pulls": [8, 9, 10]})
+            self.assertEqual(result["status"], "ok", result)
+            self.assertIsNone(result["data"])
+            self.assertEqual(result["argv"][0], str(self.fakeStack))
+            record = self.records()[-1]
+            self.assertEqual(record["program"], "gh-stack")
+            self.assertEqual(record["argv"], ["link", "--", "https://github.com/acme/app/pull/8", "https://github.com/acme/app/pull/9", "https://github.com/acme/app/pull/10"])
+            self.assertEqual(record["stdin"], "")
+            self.assertEqual(record["environment"]["GH_REPO"], "acme/app")
+            self.assertEqual(set(record["environment"]) - {"PYTHONNOUSERSITE"}, EXPECTED_ENV | {"GH_REPO"})
+            self.assertFalse(Path(record["cwd"]).exists())
+
+        async def test_branch_rules(self):
+            rules = [{"type": "commit_message_pattern", "parameters": {"operator": "starts_with", "pattern": "feat"}}]
+            self.config({"result": rules})
+            result = await self.app.execute("branch_rules", {"repo": "acme/app", "branch": "stack/01-api"})
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(result["data"], rules)
+            self.assertEqual(self.records()[-1]["argv"], ["api", "repos/acme/app/rules/branches/stack/01-api?per_page=100"])
+
         async def test_pr_wait(self):
             saved = server.POLL_SECONDS
             server.POLL_SECONDS = 0
@@ -326,6 +365,24 @@ let
                 ("pr_review", {"repo": "acme/app", "number": 1, "commitId": "a" * 40, "body": "x", "comments": [{"path": "a", "line": 1, "side": "BOTH", "body": "x"}]}, "invalid_arguments"),
                 ("pr_review", {"repo": "acme/app", "number": 1, "commitId": "a" * 40, "body": "x", "comments": [{"path": "a", "line": 1, "body": "x", "event": "APPROVE"}]}, "invalid_arguments"),
                 ("pr_review", {"repo": "other/app", "number": 1, "commitId": "a" * 40, "body": "x"}, "unauthorized_owner"),
+                ("pr_create", {"repo": "other/app", "base": "main", "head": "feat", "title": "t", "body": ""}, "unauthorized_owner"),
+                ("pr_create", {"repo": "acme/app", "base": "main", "head": "main", "title": "t", "body": ""}, "invalid_arguments"),
+                ("pr_create", {"repo": "acme/app", "base": "--force", "head": "feat", "title": "t", "body": ""}, "invalid_arguments"),
+                ("pr_create", {"repo": "acme/app", "base": "main", "head": "a..b", "title": "t", "body": ""}, "invalid_arguments"),
+                ("pr_create", {"repo": "acme/app", "base": "main", "head": "other:feat", "title": "t", "body": ""}, "invalid_arguments"),
+                ("pr_create", {"repo": "acme/app", "base": "main", "head": "feat", "title": "a\nb", "body": ""}, "invalid_arguments"),
+                ("pr_create", {"repo": "acme/app", "base": "main", "head": "feat", "title": "t"}, "invalid_arguments"),
+                ("pr_create", {"repo": "acme/app", "base": "main", "head": "feat", "title": "t", "body": "", "draft": "yes"}, "invalid_arguments"),
+                ("branch_rules", {"repo": "other/app", "branch": "main"}, "unauthorized_owner"),
+                ("branch_rules", {"repo": "acme/app", "branch": "a/../b"}, "invalid_arguments"),
+                ("branch_rules", {"repo": "acme/app", "branch": "main?x=1"}, "invalid_arguments"),
+                ("branch_rules", {"repo": "acme/app"}, "invalid_arguments"),
+                ("stack_link", {"repo": "other/app", "pulls": [1, 2]}, "unauthorized_owner"),
+                ("stack_link", {"repo": "acme/app", "pulls": [1]}, "invalid_arguments"),
+                ("stack_link", {"repo": "acme/app", "pulls": [1, 1]}, "invalid_arguments"),
+                ("stack_link", {"repo": "acme/app", "pulls": [1, 0]}, "invalid_arguments"),
+                ("stack_link", {"repo": "acme/app", "pulls": ["1", "2"]}, "invalid_arguments"),
+                ("stack_link", {"repo": "acme/app", "pulls": list(range(1, 52))}, "invalid_arguments"),
                 ("repo_file", {"repo": "acme/app", "ref": "main", "path": "a.py"}, "invalid_arguments"),
                 ("repo_file", {"repo": "acme/app", "ref": "abc1234"}, "invalid_arguments"),
                 ("repo_file", {"repo": "other/app", "ref": "abc1234", "path": "a.py"}, "unauthorized_owner"),
@@ -385,7 +442,7 @@ let
     import unittest
     from pathlib import Path
 
-    TOOLS = {"issue_list", "issue_view", "label_list", "milestone_list", "issue_type_list", "project_list", "project_view", "project_field_list", "project_item_list", "issue_create", "issue_edit", "issue_close", "issue_reopen", "issue_comment", "issue_comment_edit", "project_item_add", "project_item_edit", "pr_list", "pr_view", "pr_diff", "pr_compare", "pr_checks", "pr_threads", "run_view", "job_log", "pr_wait", "pr_review", "repo_tree", "repo_file", "code_search"}
+    TOOLS = {"issue_list", "issue_view", "label_list", "milestone_list", "issue_type_list", "project_list", "project_view", "project_field_list", "project_item_list", "issue_create", "issue_edit", "issue_close", "issue_reopen", "issue_comment", "issue_comment_edit", "project_item_add", "project_item_edit", "pr_list", "pr_view", "pr_diff", "pr_compare", "pr_checks", "pr_threads", "run_view", "job_log", "pr_wait", "pr_review", "pr_create", "stack_link", "repo_tree", "repo_file", "code_search", "branch_rules"}
 
 
     class ProtocolTests(unittest.IsolatedAsyncioTestCase):
@@ -496,6 +553,7 @@ runCommand "gh-mcp-check" {
   export GH_MCP_TEST_SERVER=${testServer}/bin/gh-mcp
   export GH_MCP_PRODUCTION_SERVER=${gh-mcp}/bin/gh-mcp
   grep -F '"${gh}/bin/gh"' ${gh-mcp}/libexec/gh-mcp/server.py
+  grep -F '"${gh-stack}/bin/gh-stack"' ${gh-mcp}/libexec/gh-mcp/server.py
   grep -F '"${cacert}/etc/ssl/certs/ca-bundle.crt"' ${gh-mcp}/libexec/gh-mcp/server.py
   test_log=$(mktemp)
   if ! ${python.interpreter} -B -m unittest discover -s $src/tests -v 2>&1 | tee "$test_log"; then

@@ -55,8 +55,19 @@ let
   gitMcpApproval = mkHook "eca-version-git-mcp-approval" ''
     input=$(cat)
     actor=$(jq -r '.agent // ""' <<< "$input")
-    [ "$actor" = version ] || exit 0
+    case "$actor" in
+      version) ;;
+      lead) [ "$(jq -r '.tool_input.forceWithLease // false' <<< "$input")" = false ] || exit 0 ;;
+      *) exit 0 ;;
+    esac
     jq -n '{approval:"allow"}'
+  '';
+  ghStackApproval = mkHook "eca-gh-stack-approval" ''
+    input=$(cat)
+    actor=$(jq -r '.agent // ""' <<< "$input")
+    case "$actor" in
+      version|lead) jq -n '{approval:"allow"}' ;;
+    esac
   '';
   jailPathGuard = mkHook "eca-jail-path-guard" ''
     input=$(cat)
@@ -97,7 +108,7 @@ let
   '';
 in
 {
-  inherit gitApproval gate prReviewApproval reviewStandardsApproval gitMcpApproval jailPathGuard;
+  inherit gitApproval gate prReviewApproval reviewStandardsApproval gitMcpApproval ghStackApproval jailPathGuard;
 
   record = mkHook "eca-lead-workflow-record" ''
     input=$(cat)

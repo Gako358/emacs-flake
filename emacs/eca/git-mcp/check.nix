@@ -282,6 +282,111 @@ let
             self.assertEqual(fetchResult["status"], "ok", fetchResult)
             self.assertEqual(list(markerDir.iterdir()), [])
 
+        def commit_files(self, ref):
+            return sorted(self.run_git(["ls-tree", "-r", "--name-only", ref], self.client).split())
+
+        async def test_commit_builds_stack_without_touching_worktree(self):
+            head = self.run_git(["rev-parse", "HEAD"], self.client).strip()
+            (self.client / "file.txt").write_text("changed\n")
+            (self.client / "one.txt").write_text("one\n")
+            (self.client / "two.txt").write_text("two\n")
+            status = self.run_git(["status", "--porcelain"], self.client)
+            first = await self.app.execute("commit", {"root": str(self.client), "branch": "stack/one", "base": self.branch, "paths": ["file.txt", "one.txt"], "message": "feat: first layer\n\nbody"})
+            self.assertEqual(first["status"], "ok", first)
+            self.assertEqual(first["data"]["parent"], head)
+            self.assertEqual(self.run_git(["rev-parse", "refs/heads/stack/one"], self.client).strip(), first["data"]["commit"])
+            self.assertEqual(self.commit_files("stack/one"), ["file.txt", "one.txt"])
+            self.assertEqual(self.run_git(["show", "stack/one:file.txt"], self.client), "changed\n")
+            self.assertEqual(self.run_git(["log", "-1", "--format=%an|%cn|%B", "stack/one"], self.client).strip(), "Test|Test|feat: first layer\n\nbody")
+            second = await self.app.execute("commit", {"root": str(self.client), "branch": "stack/two", "base": "stack/one", "paths": ["two.txt"], "message": "feat: second layer"})
+            self.assertEqual(second["status"], "ok", second)
+            self.assertEqual(second["data"]["parent"], first["data"]["commit"])
+            self.assertEqual(self.commit_files("stack/two"), ["file.txt", "one.txt", "two.txt"])
+            self.assertEqual(self.run_git(["rev-parse", "HEAD"], self.client).strip(), head)
+            self.assertEqual(self.run_git(["symbolic-ref", "HEAD"], self.client).strip(), f"refs/heads/{self.branch}")
+            self.assertEqual(self.run_git(["status", "--porcelain"], self.client), status)
+            self.assertEqual([p.name for p in (self.client / ".git").iterdir() if p.name.startswith("git-mcp-commit-")], [])
+
+        async def test_commit_appends_deletions_to_existing_branch(self):
+            created = await self.app.execute("commit", {"root": str(self.client), "branch": "stack/one", "base": self.branch, "paths": ["file.txt"], "message": "noop"})
+            self.assertEqual(created["status"], "nothing_to_commit", created)
+            self.run_git(["branch", "stack/one", self.branch], self.client)
+            (self.client / "file.txt").unlink()
+            result = await self.app.execute("commit", {"root": str(self.client), "branch": "stack/one", "paths": ["file.txt"], "message": "chore: drop file"})
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(self.commit_files("stack/one"), [])
+
+        async def test_commit_uses_configured_identity_and_remote_base(self):
+            sha = self.run_git(["rev-parse", "HEAD"], self.client).strip()
+            self.run_git(["update-ref", "refs/remotes/origin/trunk", sha], self.client)
+            app = GitMcp({**self.config, "identity": {"name": "Configured", "email": "configured@example.invalid"}}, self.gitBin, self.sshBin, self.trueBin, self.falseBin)
+            (self.client / "new.txt").write_text("new\n")
+            result = await app.execute("commit", {"root": str(self.client), "branch": "layer", "base": "origin/trunk", "paths": ["new.txt"], "message": "feat: layer"})
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(result["data"]["parent"], sha)
+            self.assertEqual(self.run_git(["log", "-1", "--format=%an <%ae>|%cn <%ce>", "layer"], self.client).strip(), "Configured <configured@example.invalid>|Configured <configured@example.invalid>")
+
+        async def test_commit_refusals_spawn_no_commit(self):
+            (self.client / "new.txt").write_text("new\n")
+            self.run_git(["branch", "existing", self.branch], self.client)
+            cases = [
+                ({"branch": self.branch, "paths": ["new.txt"], "message": "m"}, "branch_checked_out"),
+                ({"branch": "existing", "base": self.branch, "paths": ["new.txt"], "message": "m"}, "branch_exists"),
+                ({"branch": "missing", "paths": ["new.txt"], "message": "m"}, "unknown_branch"),
+                ({"branch": "missing", "base": "nowhere", "paths": ["new.txt"], "message": "m"}, "unknown_base"),
+            ]
+            for args, status in cases:
+                result = await self.app.execute("commit", {"root": str(self.client), **args})
+                self.assertEqual(result["status"], status, result)
+                self.assertEqual(result["argv"], [])
+            self.assertEqual(self.run_git(["rev-parse", "existing"], self.client), self.run_git(["rev-parse", self.branch], self.client))
+            self.assertNotIn("missing", self.run_git(["branch", "--list"], self.client))
+
+        async def test_commit_hooks_do_not_run(self):
+            markerDir = self.root / "markers"
+            markerDir.mkdir()
+            hookDir = self.root / "hooks"
+            hookDir.mkdir()
+            for name in ("pre-commit", "commit-msg", "post-commit", "reference-transaction"):
+                path = hookDir / name
+                path.write_text(f"#!/bin/sh\ntouch {markerDir}/{name}\nexit 1\n")
+                path.chmod(0o755)
+            self.run_git(["config", "core.hooksPath", str(hookDir)], self.client)
+            self.run_git(["config", "commit.gpgSign", "true"], self.client)
+            (self.client / "new.txt").write_text("new\n")
+            result = await self.app.execute("commit", {"root": str(self.client), "branch": "layer", "base": self.branch, "paths": ["new.txt"], "message": "feat: layer"})
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(list(markerDir.iterdir()), [])
+
+        async def test_commit_argument_validation(self):
+            base = {"root": str(self.client), "branch": "layer", "base": self.branch, "paths": ["file.txt"], "message": "m"}
+            invalid = [
+                {"paths": []}, {"paths": ["../x"]}, {"paths": ["/abs"]}, {"paths": [".git/config"]}, {"paths": ["a/.GIT/b"]},
+                {"paths": ["a/./b"]}, {"paths": ["a//b"]}, {"paths": ["a/"]}, {"paths": ["a\\b"]}, {"paths": ["a\nb"]},
+                {"paths": ["x", "x"]}, {"paths": "file.txt"}, {"message": ""}, {"message": "  \n"}, {"message": "a\x1bb"},
+                {"branch": "-bad"}, {"base": "a..b"}, {"remote": "origin"}, {"branch": None},
+            ]
+            for change in invalid:
+                result = await self.app.execute("commit", {**base, **change})
+                self.assertEqual(result["status"], "invalid_arguments", change)
+                self.assertEqual(result["argv"], [])
+            schema = self.app.schema("commit")
+            self.assertEqual(schema["required"], ["branch", "paths", "message"])
+            self.assertNotIn("remote", schema["properties"])
+            self.assertFalse(schema["additionalProperties"])
+
+        async def test_jailed_commit_has_no_ssh_agent(self):
+            argsFile = self.root / "jail.args"
+            argsFile.write_bytes(b"--one\0")
+            jailedApp = GitMcp({**self.config, "sshAuthSock": "/run/agent.sock", "jail": {"bwrap": self.bwrapBin, "argsFile": str(argsFile)}}, self.gitBin, self.sshBin, self.trueBin, self.falseBin)
+            (self.client / "new.txt").write_text("new\n")
+            result = await jailedApp.execute("commit", {"root": str(self.client), "branch": "layer", "base": self.branch, "paths": ["new.txt"], "message": "feat: layer"})
+            self.assertEqual(result["status"], "ok", result)
+            records = [json.loads(line) for line in self.bwrapRecord.read_text().splitlines()]
+            self.assertTrue(records)
+            self.assertTrue(all("SSH_AUTH_SOCK" not in record["env"] for record in records))
+            self.assertTrue(any(record["env"].get("GIT_INDEX_FILE", "").startswith(str(self.client / ".git" / "git-mcp-commit-")) for record in records))
+
         async def test_branch_validation_table(self):
             valid = ["main", "feature/foo-123", "release/1.2.3", "UPPER", "a-b_c.d", "a" * 200]
             invalid = ["-bad", "a..b", "a//b", "a@{b}", "a.lock", "feature/x.lock", "/a", "a/", "a.", "",
@@ -392,6 +497,9 @@ let
                 {"repos": self.config["repos"], "owners": ["a"], "knownHosts": "/dev/null", "sshAuthSock": "relative"},
                 {"repos": self.config["repos"], "owners": ["a"], "knownHosts": "/dev/null", "jail": {"bwrap": "/x"}},
                 {"repos": self.config["repos"], "owners": ["a"], "knownHosts": "/dev/null", "extra": 1},
+                {"repos": self.config["repos"], "owners": ["a"], "knownHosts": "/dev/null", "identity": {"name": "N"}},
+                {"repos": self.config["repos"], "owners": ["a"], "knownHosts": "/dev/null", "identity": {"name": "N", "email": "<x>"}},
+                {"repos": self.config["repos"], "owners": ["a"], "knownHosts": "/dev/null", "identity": {"name": "", "email": "e"}},
             ):
                 with self.assertRaises(ValueError, msg=bad):
                     GitMcp(bad, self.gitBin, self.sshBin, self.trueBin, self.falseBin)
@@ -508,7 +616,7 @@ let
                 await clientRpc.notification("notifications/initialized")
                 self.assertIn("result", await clientRpc.request("ping"))
                 listed = (await clientRpc.request("tools/list"))["result"]["tools"]
-                self.assertEqual({tool["name"] for tool in listed}, {"fetch", "push"})
+                self.assertEqual({tool["name"] for tool in listed}, {"fetch", "push", "commit"})
                 for tool in listed:
                     self.assertEqual(tool["inputSchema"]["type"], "object")
                     self.assertFalse(tool["inputSchema"]["additionalProperties"])
@@ -577,7 +685,7 @@ let
                 await clientRpc.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
                 await clientRpc.notification("notifications/initialized")
                 listed = (await clientRpc.request("tools/list"))["result"]["tools"]
-                self.assertEqual({tool["name"] for tool in listed}, {"fetch", "push"})
+                self.assertEqual({tool["name"] for tool in listed}, {"fetch", "push", "commit"})
                 self.assertIn("result", await clientRpc.request("ping"))
                 bad = await clientRpc.request("tools/call", {"name": "push", "arguments": {"root": str(client)}})
                 self.assertTrue(bad["result"]["isError"])

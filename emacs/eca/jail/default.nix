@@ -861,9 +861,12 @@ let
         ownersjson=$(jq -c '(.mcp.git.owners // [])' "$CONFIG")
         sshjson=null
         [ -n "$sshsock" ] && sshjson=$(jq -n --arg s "$sshsock" '$s')
+        identityjson=null
+        [ -n "$gname" ] && [ -n "$gemail" ] && identityjson=$(jq -n --arg n "$gname" --arg e "$gemail" '{name:$n,email:$e}')
         mcj=$(jq -n --argjson repos "$reposjson" --argjson owners "$ownersjson" --argjson sshAuthSock "$sshjson" \
+          --argjson identity "$identityjson" \
           --arg knownHosts "$H/.ssh/known_hosts" --arg bwrap "${bwrapBin}" --arg argsFile "$GITJAILARGS" \
-          '{repos:$repos,owners:$owners,sshAuthSock:$sshAuthSock,knownHosts:$knownHosts,jail:{bwrap:$bwrap,argsFile:$argsFile}}')
+          '{repos:$repos,owners:$owners,sshAuthSock:$sshAuthSock,identity:$identity,knownHosts:$knownHosts,jail:{bwrap:$bwrap,argsFile:$argsFile}}')
         printf '%s' "$mcj" > "$RT/git-mcp.json"
         chmod 600 "$RT/git-mcp.json"
         mkfifoscript git "$RT/git-mcp.json"
