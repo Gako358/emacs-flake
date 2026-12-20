@@ -252,8 +252,13 @@ gate; run those reviews in the single final review gate described below.
       `.github/PULL_REQUEST_TEMPLATE/`, and the same names in the root or
       `docs/`, in any letter case), contribution guidelines, and commit message
       linter configuration, and call `gh__branch_rules` for the trunk and every
-      layer branch. Fill every template section in each body, and make titles
-      and commit messages match the required patterns. When a rule cannot be
+      layer branch and `gh__pr_template` for the repository. Fill every
+      template section in each body, and make titles and commit messages match
+      the required patterns. When the repository has a template, each body is
+      that template with every heading kept verbatim and every section filled;
+      `gh__pr_create` rejects a body missing a heading with
+      `template_mismatch` and lists the templates, so fill the missing
+      sections and retry. When a rule cannot be
       met with these tools, such as required signed commits or a forbidden
       branch name, stop before committing and report it for the `version`
       agent.
@@ -266,7 +271,8 @@ gate; run those reviews in the single final review gate described below.
       `setUpstream` and never `forceWithLease`; then `gh__pr_create` with base
       and head chained the same way, the layer title, and a body stating its
       position (`Part n of N`), purpose, acceptance IDs, review focus, and the
-      verification commands that passed. Record each commit, branch, and URL in
+      verification commands that passed, placed in the matching template
+      sections when there is a template. Record each commit, branch, and URL in
       the plan before the next layer.
     - Finally call `gh__stack_link` with the pull request numbers bottom to top
       and record its output.

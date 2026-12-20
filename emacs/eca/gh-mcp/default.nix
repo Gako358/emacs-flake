@@ -1,4 +1,4 @@
-{ python3Packages, gh, gh-stack, cacert, makeWrapper, writeTextFile }:
+{ python3Packages, gh, gh-stack, git, cacert, makeWrapper, writeTextFile }:
 let
   python = python3Packages.python.withPackages (ps: [ ps.mcp ]);
   serverSource = writeTextFile {
@@ -66,6 +66,9 @@ let
     PR_REVIEW_JQ = "{id,state,html_url,commit_id}"
     RUN_VIEW_FIELDS = "databaseId,name,displayTitle,workflowName,event,headBranch,headSha,status,conclusion,attempt,url,createdAt,updatedAt,jobs"
     CODE_SEARCH_FIELDS = "path,sha,textMatches,url"
+    PR_TEMPLATES_QUERY = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequestTemplates{filename body}}}"
+    PR_TEMPLATES_JQ = ".data.repository.pullRequestTemplates // []"
+    HEADING = re.compile(r"^#{1,6}\s+\S")
 
     REPO_ARG = {"repo": "repo"}
     ISSUE_ARG = {"repo": "repo", "number": "int"}
@@ -101,12 +104,13 @@ let
         "job_log": ("Show the last lines of a GitHub Actions job log as stdout text, only failed steps unless failedOnly is false; job is the ID after /job/ in a check link", {**REPO_ARG, "job": "id", "failedOnly": "bool", "lines": "lines"}, ["repo", "job"]),
         "pr_wait": ("Wait until a pull request's head commit no longer starts with sinceHead or it is no longer open", {**ISSUE_ARG, "sinceHead": "sha", "waitSeconds": "wait"}, ["repo", "number", "sinceHead"]),
         "pr_review": ("Submit a review on a pull request at commitId; event is COMMENT (default), APPROVE or REQUEST_CHANGES, with optional inline comments on diff lines", {**ISSUE_ARG, "commitId": "fullsha", "event": "reviewevent", "body": "text", "comments": "reviewcomments"}, ["repo", "number", "commitId", "body"]),
-        "pr_create": ("Open a pull request from an already pushed head branch into base; for a stack, base is the branch of the layer below", {**REPO_ARG, "base": "branch", "head": "branch", "title": "line", "body": "text", "draft": "bool"}, ["repo", "base", "head", "title", "body"]),
+        "pr_create": ("Open a pull request from an already pushed head branch into base; for a stack, base is the branch of the layer below. When the repository has pull request templates, body must keep every heading of one of them, otherwise status is template_mismatch and data lists the templates", {**REPO_ARG, "base": "branch", "head": "branch", "title": "line", "body": "text", "draft": "bool"}, ["repo", "base", "head", "title", "body"]),
         "stack_link": ("Link open pull requests, ordered bottom to top, into a GitHub stack; pull requests already in the stack are kept", {**REPO_ARG, "pulls": "pulls"}, ["repo", "pulls"]),
         "repo_tree": ("List file paths of a repository at commit ref, optionally only those under prefix", {**REPO_ARG, "ref": "sha", "prefix": "repopath"}, ["repo", "ref"]),
         "repo_file": ("Show one file of a repository at commit ref as raw stdout text", {**REPO_ARG, "ref": "sha", "path": "repopath"}, ["repo", "ref", "path"]),
         "code_search": ("Search code on a repository's default branch with GitHub code search syntax", {**REPO_ARG, "query": "line", "limit": "limit"}, ["repo", "query"]),
         "branch_rules": ("List the active repository and organization ruleset rules that apply to a branch name, such as pull request, commit message pattern, signed commit and required check rules", {**REPO_ARG, "branch": "branch"}, ["repo", "branch"]),
+        "pr_template": ("List the repository's pull request templates with filename and body; pr_create rejects a body that does not keep every heading of one of them", REPO_ARG, ["repo"]),
     }
     TOOLS = tuple(SPECS)
     URL_OUTPUT = {"issue_create", "issue_edit", "issue_comment", "issue_comment_edit", "pr_create"}
@@ -117,9 +121,11 @@ let
 
 
     class GhMcp:
-        def __init__(self, config: dict[str, Any], gh: str, gh_stack: str):
+        def __init__(self, config: dict[str, Any], gh: str, gh_stack: str, git: str):
             self.gh = str(Path(gh).resolve())
             self.gh_stack = str(Path(gh_stack).resolve())
+            # gh pr create shells out to git even with --repo and --head.
+            self.git = git
             owners = config["owners"]
             if any(not isinstance(o, str) or not OWNER.fullmatch(o) for o in owners):
                 raise ValueError("invalid owner")
@@ -357,6 +363,9 @@ let
                 argv = ["search", "code", f"--repo={args['repo']}", f"--limit={args.get('limit', 30)}", f"--json={CODE_SEARCH_FIELDS}", "--", args["query"]]
             elif tool == "branch_rules":
                 argv = ["api", f"repos/{args['repo']}/rules/branches/{args['branch']}?per_page=100"]
+            elif tool == "pr_template":
+                owner, name = REPO.fullmatch(args["repo"]).groups()
+                argv = ["api", "graphql", f"--raw-field=query={PR_TEMPLATES_QUERY}", f"--raw-field=owner={owner}", f"--raw-field=name={name}", f"--jq={PR_TEMPLATES_JQ}"]
             else:
                 argv = ["project", "item-edit", str(args["number"]), f"--owner={args['owner']}", f"--url={args['url']}", f"--field={args['field']}"]
                 if "value" in args: argv.append(f"--value={args['value']}")
@@ -443,7 +452,7 @@ let
             env = {key: os.environ[key] for key in INHERITED_ENV if key in os.environ}
             if repo is not None:
                 env["GH_REPO"] = repo
-            env.update({"PATH": os.path.dirname(self.gh), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": temp, "GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_SPINNER_DISABLED": "1", "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0", "SSL_CERT_FILE": "__CACERT__"})
+            env.update({"PATH": os.pathsep.join((os.path.dirname(self.gh), os.path.dirname(self.git))), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": temp, "GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_SPINNER_DISABLED": "1", "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0", "SSL_CERT_FILE": "__CACERT__"})
             return env
 
         async def execute(self, tool, args):
@@ -455,10 +464,33 @@ let
             timeout = args.get("timeoutSeconds", DEFAULT_TIMEOUT)
             if tool == "pr_wait":
                 return await self.wait(args, argv, timeout, started)
+            if tool == "pr_create":
+                rejected = await self.check_template(args, timeout, started)
+                if rejected:
+                    return rejected
             result = await self.run(tool, argv, stdin, timeout, started, args.get("repo") if tool in STACK_TOOLS else None)
             if tool in TAIL_OUTPUT and result["status"] == "ok":
                 result["stdout"] = self.last_lines(result["stdout"], args.get("lines", DEFAULT_LOG_LINES))
             return result
+
+        @staticmethod
+        def missing_headings(template, body):
+            present = {line.strip() for line in body.splitlines()}
+            return [line.strip() for line in template.splitlines() if HEADING.match(line.strip()) and line.strip() not in present]
+
+        async def check_template(self, args, timeout, started):
+            argv, _ = self.command("pr_template", args)
+            result = await self.run("pr_template", argv, None, timeout, started)
+            if result["status"] != "ok":
+                return {**result, "tool": "pr_create"}
+            templates = result["data"]
+            if not isinstance(templates, list) or any(not isinstance(t, dict) or not isinstance(t.get("body"), str) for t in templates):
+                return {**result, "tool": "pr_create", "status": "invalid_output", "error": {"message": "invalid_output"}}
+            checked = [{"filename": t.get("filename"), "body": t["body"], "missingHeadings": self.missing_headings(t["body"], args["body"])} for t in templates]
+            if not checked or any(not t["missingHeadings"] for t in checked):
+                return None
+            message = "body must keep every heading of one pull request template; fill its sections and retry"
+            return self.envelope("pr_create", "template_mismatch", result["argv"], result["exitCode"], result["durationMs"], parsed=True, data={"templates": checked}, error={"message": message})
 
         @staticmethod
         def last_lines(out, count):
@@ -558,8 +590,8 @@ let
         return Server("gh-mcp", on_list_tools=list_tools, on_call_tool=call_tool)
 
 
-    async def main(config, gh, gh_stack):
-        app = GhMcp(config, gh, gh_stack)
+    async def main(config, gh, gh_stack, git):
+        app = GhMcp(config, gh, gh_stack, git)
         server = make_server(app)
         async with stdio_server() as streams:
             await server.run(streams[0], streams[1], server.create_initialization_options())
@@ -572,7 +604,7 @@ let
         with open(ns.config, encoding="utf-8") as f: config = json.load(f)
         if set(config) != {"owners"} or not isinstance(config["owners"], list) or not config["owners"] or any(not isinstance(x, str) or not OWNER.fullmatch(x) for x in config["owners"]) or len({x.lower() for x in config["owners"]}) != len(config["owners"]):
             raise SystemExit("invalid config")
-        asyncio.run(main(config, "__PACKAGED_GH__", "__PACKAGED_GH_STACK__"))
+        asyncio.run(main(config, "__PACKAGED_GH__", "__PACKAGED_GH_STACK__", "__PACKAGED_GIT__"))
 
 
     if __name__ == "__main__": cli()
@@ -591,6 +623,7 @@ python3Packages.buildPythonApplication {
     substituteInPlace $out/libexec/gh-mcp/server.py \
       --replace-fail '"__PACKAGED_GH__"' '"${gh}/bin/gh"' \
       --replace-fail '"__PACKAGED_GH_STACK__"' '"${gh-stack}/bin/gh-stack"' \
+      --replace-fail '"__PACKAGED_GIT__"' '"${git}/bin/git"' \
       --replace-fail '"__CACERT__"' '"${cacert}/etc/ssl/certs/ca-bundle.crt"'
     makeWrapper ${python.interpreter} $out/bin/gh-mcp \
       --add-flags "$out/libexec/gh-mcp/server.py"

@@ -531,7 +531,13 @@ assert containsAll leadNorm [
   "Fill every template section in each body"
   "stop before committing and report it for the `version` agent"
 ];
-assert containsAll emacsModule [ "gh__branch_rules = { };" ];
+assert containsAll emacsModule [ "gh__branch_rules = { };" "gh__pr_template = { };" ];
+assert containsAll leadNorm [
+  "`gh__pr_template` for the repository"
+  "rejects a body missing a heading with `template_mismatch`"
+];
+assert containsAll agentConfigs.version.content [ "`gh__pr_template`" "`template_mismatch`" ];
+assert containsAll designer [ "the `gh__pr_template` output" ];
 assert containsAll (builtins.readFile ./skills/github/SKILL.md) [
   "## Stacked pull requests"
   "`gh__pr_create`"

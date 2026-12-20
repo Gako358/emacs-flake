@@ -1,4 +1,4 @@
-{ runCommand, writeText, writeTextFile, python3Packages, gh-mcp, gh, gh-stack, cacert }:
+{ runCommand, writeText, writeTextFile, python3Packages, gh-mcp, gh, gh-stack, git, cacert }:
 let
   python = python3Packages.python.withPackages (ps: [ ps.mcp ]);
   fakeGhText = ''
@@ -34,7 +34,14 @@ let
         elif mode == "sequence":
             calls = len((home / ".gh-mcp-invocations.jsonl").read_text().splitlines())
             results = config["results"]
-            json.dump(results[min(calls, len(results)) - 1], sys.stdout)
+            result = results[min(calls, len(results)) - 1]
+            if isinstance(result, dict) and "exit" in result:
+                print(result.get("stderr", ""), file=sys.stderr)
+                return result["exit"]
+            if isinstance(result, str):
+                print(result)
+            else:
+                json.dump(result, sys.stdout)
         else:
             json.dump(config.get("result", {"ok": True}), sys.stdout)
             return config.get("exit", 0)
@@ -84,7 +91,8 @@ let
             self.fakeStack.parent.mkdir()
             self.fakeStack.write_text(self.fake.read_text())
             self.fakeStack.chmod(self.fake.stat().st_mode)
-            self.app = GhMcp({"owners": ["acme", "Team-X"]}, str(self.fake), str(self.fakeStack))
+            self.git = self.home / "git" / "bin" / "git"
+            self.app = GhMcp({"owners": ["acme", "Team-X"]}, str(self.fake), str(self.fakeStack), str(self.git))
 
         async def asyncTearDown(self):
             os.environ.clear()
@@ -93,6 +101,10 @@ let
 
         def config(self, value):
             (self.home / ".gh-mcp-test.json").write_text(json.dumps(value))
+
+        def sequence(self, results):
+            (self.home / ".gh-mcp-invocations.jsonl").unlink(missing_ok=True)
+            self.config({"mode": "sequence", "results": results})
 
         def records(self):
             path = self.home / ".gh-mcp-invocations.jsonl"
@@ -261,17 +273,58 @@ let
                 self.assertEqual(json.loads(self.records()[-1]["stdin"])["event"], event)
 
         async def test_pr_create_sends_body_on_stdin(self):
-            self.config({"mode": "text", "text": "Creating pull request\nhttps://github.com/acme/app/pull/9"})
+            created = "Creating pull request\nhttps://github.com/acme/app/pull/9"
+            self.sequence([[], created])
             result = await self.app.execute("pr_create", {"repo": "acme/app", "base": "stack/one", "head": "stack/two", "title": "--help", "body": "Layer 2 of 3\n\nDepends on #8", "draft": True})
             self.assertEqual(result["status"], "ok", result)
             self.assertEqual(result["data"], {"url": "https://github.com/acme/app/pull/9"})
-            record = self.records()[-1]
+            lookup, record = self.records()
+            self.assertEqual(lookup["argv"], ["api", "graphql", "--raw-field=query=" + server.PR_TEMPLATES_QUERY, "--raw-field=owner=acme", "--raw-field=name=app", "--jq=" + server.PR_TEMPLATES_JQ])
             self.assertEqual(record["program"], "gh")
             self.assertEqual(record["argv"], ["pr", "create", "--repo=acme/app", "--base=stack/one", "--head=stack/two", "--title=--help", "--body-file=-", "--draft"])
             self.assertEqual(record["stdin"], "Layer 2 of 3\n\nDepends on #8")
+            self.sequence([[], created])
             await self.app.execute("pr_create", {"repo": "acme/app", "base": "main", "head": "stack/one", "title": "t", "body": ""})
             self.assertNotIn("--draft", self.records()[-1]["argv"])
             self.assertNotIn("GH_REPO", self.records()[-1]["environment"])
+            self.assertEqual(self.records()[-1]["environment"]["PATH"].split(os.pathsep), [str(self.fake.parent), str(self.git.parent)])
+
+        async def test_pr_create_requires_template_headings(self):
+            template = {"filename": ".github/pull_request_template.md", "body": "## Summary\n<!-- what -->\n\n## Testing  \n- [ ] done\n"}
+            other = {"filename": ".github/PULL_REQUEST_TEMPLATE/release.md", "body": "# Release\n### Notes\n"}
+            args = {"repo": "acme/app", "base": "main", "head": "stack/one", "title": "t", "body": "Part 1 of 2\n\n## Summary\nAdds the API.\n"}
+            self.sequence([[template, other], "https://github.com/acme/app/pull/9"])
+            rejected = await self.app.execute("pr_create", args)
+            self.assertEqual(rejected["status"], "template_mismatch", rejected)
+            self.assertEqual(rejected["tool"], "pr_create")
+            self.assertEqual([(t["filename"], t["missingHeadings"]) for t in rejected["data"]["templates"]], [(template["filename"], ["## Testing"]), (other["filename"], ["# Release", "### Notes"])])
+            self.assertEqual(rejected["data"]["templates"][0]["body"], template["body"])
+            self.assertEqual(len(self.records()), 1)
+            self.sequence([[template, other], "https://github.com/acme/app/pull/9"])
+            filled = await self.app.execute("pr_create", {**args, "body": "## Summary\nPart 1 of 2\n\n  ## Testing\n- [x] nix flake check\n"})
+            self.assertEqual(filled["status"], "ok", filled)
+            self.assertEqual(filled["data"], {"url": "https://github.com/acme/app/pull/9"})
+            self.assertEqual(self.records()[-1]["argv"][:2], ["pr", "create"])
+            self.sequence([[{"filename": "PULL_REQUEST_TEMPLATE.md", "body": "Describe the change."}], "https://github.com/acme/app/pull/9"])
+            self.assertEqual((await self.app.execute("pr_create", args))["status"], "ok")
+
+        async def test_pr_create_stops_when_template_lookup_fails(self):
+            self.sequence([{"exit": 1, "stderr": "HTTP 502"}, "https://github.com/acme/app/pull/9"])
+            failed = await self.app.execute("pr_create", {"repo": "acme/app", "base": "main", "head": "feat", "title": "t", "body": "b"})
+            self.assertEqual((failed["status"], failed["tool"]), ("execution_error", "pr_create"))
+            self.sequence([{"templates": []}, "https://github.com/acme/app/pull/9"])
+            malformed = await self.app.execute("pr_create", {"repo": "acme/app", "base": "main", "head": "feat", "title": "t", "body": "b"})
+            self.assertEqual(malformed["status"], "invalid_output")
+            self.assertEqual(len(self.records()), 1)
+
+        async def test_pr_template_lists_templates(self):
+            templates = [{"filename": ".github/pull_request_template.md", "body": "## Summary\n"}]
+            self.config({"result": templates})
+            result = await self.app.execute("pr_template", {"repo": "acme/app"})
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(result["data"], templates)
+            self.assertEqual(self.records()[-1]["argv"], ["api", "graphql", "--raw-field=query=" + server.PR_TEMPLATES_QUERY, "--raw-field=owner=acme", "--raw-field=name=app", "--jq=" + server.PR_TEMPLATES_JQ])
+            self.assertEqual((await self.app.execute("pr_template", {"repo": "other/app"}))["status"], "unauthorized_owner")
 
         async def test_stack_link_runs_gh_stack_with_pull_request_urls(self):
             self.config({"mode": "text", "text": "Created stack with 3 PRs (stack #4)"})
@@ -442,7 +495,7 @@ let
     import unittest
     from pathlib import Path
 
-    TOOLS = {"issue_list", "issue_view", "label_list", "milestone_list", "issue_type_list", "project_list", "project_view", "project_field_list", "project_item_list", "issue_create", "issue_edit", "issue_close", "issue_reopen", "issue_comment", "issue_comment_edit", "project_item_add", "project_item_edit", "pr_list", "pr_view", "pr_diff", "pr_compare", "pr_checks", "pr_threads", "run_view", "job_log", "pr_wait", "pr_review", "pr_create", "stack_link", "repo_tree", "repo_file", "code_search", "branch_rules"}
+    TOOLS = {"issue_list", "issue_view", "label_list", "milestone_list", "issue_type_list", "project_list", "project_view", "project_field_list", "project_item_list", "issue_create", "issue_edit", "issue_close", "issue_reopen", "issue_comment", "issue_comment_edit", "project_item_add", "project_item_edit", "pr_list", "pr_view", "pr_diff", "pr_compare", "pr_checks", "pr_threads", "run_view", "job_log", "pr_wait", "pr_review", "pr_create", "stack_link", "repo_tree", "repo_file", "code_search", "branch_rules", "pr_template"}
 
 
     class ProtocolTests(unittest.IsolatedAsyncioTestCase):
@@ -554,6 +607,8 @@ runCommand "gh-mcp-check" {
   export GH_MCP_PRODUCTION_SERVER=${gh-mcp}/bin/gh-mcp
   grep -F '"${gh}/bin/gh"' ${gh-mcp}/libexec/gh-mcp/server.py
   grep -F '"${gh-stack}/bin/gh-stack"' ${gh-mcp}/libexec/gh-mcp/server.py
+  grep -F '"${git}/bin/git"' ${gh-mcp}/libexec/gh-mcp/server.py
+  test -x ${git}/bin/git
   grep -F '"${cacert}/etc/ssl/certs/ca-bundle.crt"' ${gh-mcp}/libexec/gh-mcp/server.py
   test_log=$(mktemp)
   if ! ${python.interpreter} -B -m unittest discover -s $src/tests -v 2>&1 | tee "$test_log"; then

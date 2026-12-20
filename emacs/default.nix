@@ -164,6 +164,7 @@ let
       gh__repo_file = { };
       gh__code_search = { };
       gh__branch_rules = { };
+      gh__pr_template = { };
     };
     hooks.pr-review-approval = {
       type = "preToolCall";
