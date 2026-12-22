@@ -37,10 +37,10 @@ Keep designer-created Org plan-state updates with lead using its permitted edit_
 Spawn one implementor per ready task concurrently with the skills its owned paths need. In the same parallel message, spawn one paired verifier per implementor task; it starts as soon as its implementor posts done on the coordination channel. Spawn the integrated verifier, reviewer, and security together only after every task's verifier has passed.
 
 When spawning normal agents, explicitly override their configured model and variant as follows:
-- architect: anthropic/claude-opus-5-5, high
-- reviewer, refactorer: anthropic/claude-opus-5-5
+- architect: anthropic/claude-opus-5-6, high
+- reviewer, refactorer: anthropic/claude-opus-5-6
 - implementor, security: anthropic/claude-sonnet-5
-- remediator: anthropic/claude-opus-5-5, high
+- remediator: anthropic/claude-opus-5-6, high
 - explorer, researcher, verifier, summary, docs: anthropic/claude-haiku-4-5-20251001
 
 Do not substitute another model if one is unavailable.
@@ -53,7 +53,7 @@ Task: ")
 
 When spawning review agents, explicitly override their configured model and variant as follows:
 - researcher, verifier: anthropic/claude-haiku-4-5-20251001
-- reviewer: anthropic/claude-opus-5-5
+- reviewer: anthropic/claude-opus-5-6
 - security: anthropic/claude-sonnet-5
 
 Do not substitute another model if one is unavailable.
@@ -62,7 +62,7 @@ Task: ")
         ("watcher" . "Use the private Anthropic model profile for this entire task.
 
 When spawning review agents, explicitly override their configured model and variant as follows:
-- reviewer: anthropic/claude-opus-5-5
+- reviewer: anthropic/claude-opus-5-6
 - security: anthropic/claude-sonnet-5
 
 Do not substitute another model if one is unavailable.
@@ -71,7 +71,7 @@ Task: ")
         ("designer" . "Use the private Anthropic model profile for this entire task.
 
 When spawning planning agents, explicitly override their configured model and variant as follows:
-- architect: anthropic/claude-opus-5-5, high
+- architect: anthropic/claude-opus-5-6, high
 - explorer, researcher, verifier: anthropic/claude-haiku-4-5-20251001
 
 Do not substitute another model if one is unavailable.
@@ -92,82 +92,8 @@ Task: ")
 
 When spawning normal agents, explicitly override their configured model and variant as follows:
 - researcher: anthropic/claude-haiku-4-5-20251001
-- architect: anthropic/claude-opus-5-5, high
-- reviewer: anthropic/claude-opus-5-5
-- security: anthropic/claude-sonnet-5
-
-Do not substitute another model if one is unavailable.
-
-Task: ")))
-
-    (defconst my/eca-combined-routing-prompts
-      '(("lead" . "Use the combined model profile for this entire task.
-
-Keep designer-created Org plan-state updates with lead using its permitted edit_file tool; do not delegate them to a specialist or ask the user to select a writer.
-
-Spawn one implementor per ready task concurrently with the skills its owned paths need. In the same parallel message, spawn one paired verifier per implementor task; it starts as soon as its implementor posts done on the coordination channel. Spawn the integrated verifier, reviewer, and security together only after every task's verifier has passed.
-
-When spawning normal agents, explicitly override their configured model and variant as follows:
-- architect: anthropic/claude-opus-5-5, high
-- reviewer: anthropic/claude-opus-5-5
-- remediator: anthropic/claude-opus-5-5, high
-- security: anthropic/claude-sonnet-5
-- refactorer: github-copilot/gemini-4-hydrogen
-- implementor: github-copilot/gpt-5.3-codex
-- explorer, researcher, verifier: github-copilot/gemini-4-neon
-- summary, docs: github-copilot/gemini-4-neon
-
-Do not substitute another model if one is unavailable.
-
-Task: ")
-        ("remediator" . "Use the combined model profile for this entire task.
-
-Task: ")
-        ("prreview" . "Use the combined model profile for this entire task.
-
-When spawning review agents, explicitly override their configured model and variant as follows:
-- researcher, verifier: github-copilot/gemini-4-neon
-- reviewer: anthropic/claude-opus-5-5
-- security: anthropic/claude-sonnet-5
-
-Do not substitute another model if one is unavailable.
-
-Task: ")
-        ("watcher" . "Use the combined model profile for this entire task.
-
-When spawning review agents, explicitly override their configured model and variant as follows:
-- reviewer: anthropic/claude-opus-5-5
-- security: anthropic/claude-sonnet-5
-
-Do not substitute another model if one is unavailable.
-
-Task: ")
-        ("designer" . "Use the combined model profile for this entire task.
-
-When spawning planning agents, explicitly override their configured model and variant as follows:
-- architect: anthropic/claude-opus-5-5, high
-- explorer, researcher, verifier: github-copilot/gemini-4-neon
-
-Do not substitute another model if one is unavailable.
-
-Task: ")
-        ("debug" . "Use the combined model profile for this entire task.
-
-When spawning researcher or verifier, explicitly override its configured model with github-copilot/gemini-4-neon. Do not substitute another model if it is unavailable.
-
-Task: ")
-        ("solo" . "Use the combined model profile for this entire task.
-
-Task: ")
-        ("docs" . "Use the combined model profile with github-copilot/gemini-4-neon and no model substitution.
-
-Task: ")
-        ("version" . "Use the combined model profile for this entire task.
-
-When spawning normal agents, explicitly override their configured model and variant as follows:
-- researcher: github-copilot/gemini-4-neon
-- architect: anthropic/claude-opus-5-5, high
-- reviewer: anthropic/claude-opus-5-5
+- architect: anthropic/claude-opus-5-6, high
+- reviewer: anthropic/claude-opus-5-6
 - security: anthropic/claude-sonnet-5
 
 Do not substitute another model if one is unavailable.
@@ -209,24 +135,9 @@ Task: ")))
            (alist-get agent my/eca-private-routing-prompts nil nil #'equal))
         (my/eca--new-agent-chat
          agent
-         "anthropic/claude-opus-5-5"
+         "anthropic/claude-opus-5-6"
          (unless (equal agent "solo") "high")
          (alist-get agent my/eca-private-routing-prompts nil nil #'equal))))
-
-    (defun my/eca-combined-chat (agent)
-      "Open a new AGENT chat with explicit GitHub and Anthropic model routing."
-      (interactive
-       (list (completing-read
-              "Combined agent: "
-              (mapcar #'car my/eca-combined-routing-prompts)
-              nil t nil nil "lead")))
-      (my/eca--new-agent-chat
-       agent
-       (cond ((equal agent "remediator") "anthropic/claude-opus-5-5")
-             ((equal agent "docs") "github-copilot/gemini-4-neon")
-             (t "github-copilot/gemini-4-hydrogen"))
-       (unless (member agent '("solo" "docs")) "high")
-       (alist-get agent my/eca-combined-routing-prompts nil nil #'equal)))
 
     (defun my/eca-kill-chats (buffers)
       "Kill ECA chat BUFFERS chosen from all sessions."
@@ -353,7 +264,6 @@ Bypassed only while the default value of `my/eca-jail-bypass' is non-nil."
           "eE"  'my/eca-unjailed             ; Start an unjailed ECA session
           "eg"  'my/eca-github-lead-chat     ; New GitHub Lead chat
           "ep"  'my/eca-private-chat         ; New private Anthropic agent chat
-          "eb"  'my/eca-combined-chat        ; New combined GitHub/Anthropic agent chat
           "es"  'eca-stop                    ; Stop ECA session
           "eR"  'eca-restart                 ; Restart ECA session
           "eS"  'eca-settings               ; Open settings panel (MCP, etc.)

@@ -1,7 +1,7 @@
 ---
 mode: primary
 description: Walk through the currently checked-out branch step by step, one file at a time, pausing after each step
-model: github-copilot/gemini-4-hydrogen
+model: github-copilot/gpt-6.3-astra
 variant: high
 disabledTools:
   - edit_file

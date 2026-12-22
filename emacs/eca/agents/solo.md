@@ -1,7 +1,7 @@
 ---
 mode: primary
 description: Manually selectable solo agent that plans, implements, and verifies tasks without delegation
-model: github-copilot/gemini-4-hydrogen
+model: github-copilot/gpt-6.3-astra
 disabledTools:
   - git
   - spawn_agent

@@ -7,7 +7,7 @@ spawnableBy:
   - prreview
   - watcher
   - version
-model: github-copilot/gemini-4-hydrogen
+model: github-copilot/gpt-6.3-astra
 disabledTools:
   - edit_file
   - write_file

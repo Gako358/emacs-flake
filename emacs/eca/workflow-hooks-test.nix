@@ -12,7 +12,7 @@ let
 
   expectedAgents = {
     remediator = {
-      model = "github-copilot/gemini-4-hydrogen";
+      model = "github-copilot/gpt-6.3-astra";
       variant = "high";
     };
     architect = {
@@ -20,31 +20,31 @@ let
       variant = "high";
     };
     designer = {
-      model = "github-copilot/gemini-4-hydrogen";
+      model = "github-copilot/gpt-6.3-astra";
       variant = "high";
     };
     debug = {
-      model = "github-copilot/gemini-4-hydrogen";
+      model = "github-copilot/gpt-6.3-astra";
       variant = "high";
     };
     lead = {
-      model = "github-copilot/gemini-4-hydrogen";
+      model = "github-copilot/gpt-6.3-astra";
       variant = "high";
     };
     prreview = {
-      model = "github-copilot/gemini-4-hydrogen";
+      model = "github-copilot/gpt-6.3-astra";
       variant = "high";
     };
     watcher = {
-      model = "github-copilot/gemini-4-hydrogen";
+      model = "github-copilot/gpt-6.3-astra";
       variant = "high";
     };
     reviewer = {
-      model = "github-copilot/gemini-4-hydrogen";
+      model = "github-copilot/gpt-6.3-astra";
       variant = null;
     };
     solo = {
-      model = "github-copilot/gemini-4-hydrogen";
+      model = "github-copilot/gpt-6.3-astra";
       variant = null;
     };
     refactorer = {
@@ -68,7 +68,7 @@ let
       variant = null;
     };
     version = {
-      model = "github-copilot/gemini-4-hydrogen";
+      model = "github-copilot/gpt-6.3-astra";
       variant = "high";
     };
     security = {
@@ -177,21 +177,19 @@ let
             (error "Production form not found: %s" symbol))
           form)))
     (dolist (symbol '(my/eca-private-routing-prompts
-                      my/eca-combined-routing-prompts
                       my/eca--new-agent-chat
-                      my/eca-private-chat
-                      my/eca-combined-chat))
+                      my/eca-private-chat))
       (eval (load-production-form "${pkgs.writeText "eca-production.el" ecaElisp}" symbol)))
     (ert-deftest private-routing-complete-tuples ()
       (dolist (expected
-               '(("lead" "anthropic/claude-opus-5-5" "high")
-                 ("remediator" "anthropic/claude-opus-5-5" "high")
-                 ("prreview" "anthropic/claude-opus-5-5" "high")
-                 ("watcher" "anthropic/claude-opus-5-5" "high")
-                 ("designer" "anthropic/claude-opus-5-5" "high")
-                 ("debug" "anthropic/claude-opus-5-5" "high")
-                 ("solo" "anthropic/claude-opus-5-5" nil)
-                 ("version" "anthropic/claude-opus-5-5" "high")
+               '(("lead" "anthropic/claude-opus-5-6" "high")
+                 ("remediator" "anthropic/claude-opus-5-6" "high")
+                 ("prreview" "anthropic/claude-opus-5-6" "high")
+                 ("watcher" "anthropic/claude-opus-5-6" "high")
+                 ("designer" "anthropic/claude-opus-5-6" "high")
+                 ("debug" "anthropic/claude-opus-5-6" "high")
+                 ("solo" "anthropic/claude-opus-5-6" nil)
+                 ("version" "anthropic/claude-opus-5-6" "high")
                  ("docs" "anthropic/claude-haiku-4-5-20251001" nil)))
         (pcase-let ((`(,agent ,model ,variant) expected))
           (with-current-buffer regression-buffer
@@ -206,62 +204,6 @@ let
             (should (equal (buffer-local-value 'eca-chat--selected-variant regression-buffer) variant))
             (should (equal (buffer-local-value 'calls regression-buffer)
                            (alist-get agent my/eca-private-routing-prompts nil nil #'equal)))))))
-    (ert-deftest combined-routing-complete-tuples ()
-      (should (equal (mapcar #'car my/eca-combined-routing-prompts)
-                     '("lead" "remediator" "prreview" "watcher" "designer" "debug" "solo" "docs" "version")))
-      (dolist (expected
-               '(("lead" "github-copilot/gemini-4-hydrogen" "high")
-                 ("remediator" "anthropic/claude-opus-5-5" "high")
-                 ("prreview" "github-copilot/gemini-4-hydrogen" "high")
-                 ("watcher" "github-copilot/gemini-4-hydrogen" "high")
-                 ("designer" "github-copilot/gemini-4-hydrogen" "high")
-                 ("debug" "github-copilot/gemini-4-hydrogen" "high")
-                 ("solo" "github-copilot/gemini-4-hydrogen" nil)
-                 ("docs" "github-copilot/gemini-4-neon" nil)
-                 ("version" "github-copilot/gemini-4-hydrogen" "high")))
-        (pcase-let ((`(,agent ,model ,variant) expected))
-          (with-current-buffer regression-buffer
-            (setq calls nil
-                  eca-chat-custom-agent nil
-                  eca-chat-custom-model "stale"
-                  eca-chat--selected-variant "stale"))
-          (my/eca-combined-chat agent)
-          (with-current-buffer regression-buffer
-            (should (equal (buffer-local-value 'eca-chat-custom-agent regression-buffer) agent))
-            (should (equal (buffer-local-value 'eca-chat-custom-model regression-buffer) model))
-            (should (equal (buffer-local-value 'eca-chat--selected-variant regression-buffer) variant))
-            (should (equal (buffer-local-value 'calls regression-buffer)
-                           (alist-get agent my/eca-combined-routing-prompts nil nil #'equal)))))))
-    (ert-deftest combined-routing-explicit-subagent-models ()
-      (dolist (expected
-               '(("lead"
-                  "- architect: anthropic/claude-opus-5-5, high"
-                  "- reviewer: anthropic/claude-opus-5-5"
-                  "- remediator: anthropic/claude-opus-5-5, high"
-                  "- security: anthropic/claude-sonnet-5"
-                  "- refactorer: github-copilot/gemini-4-hydrogen"
-                  "- implementor: github-copilot/gpt-5.3-codex"
-                  "- explorer, researcher, verifier: github-copilot/gemini-4-neon"
-                  "- summary, docs: github-copilot/gemini-4-neon")
-                 ("prreview"
-                  "- researcher, verifier: github-copilot/gemini-4-neon"
-                  "- reviewer: anthropic/claude-opus-5-5"
-                  "- security: anthropic/claude-sonnet-5")
-                 ("watcher"
-                  "- reviewer: anthropic/claude-opus-5-5"
-                  "- security: anthropic/claude-sonnet-5")
-                 ("designer"
-                  "- architect: anthropic/claude-opus-5-5, high"
-                  "- explorer, researcher, verifier: github-copilot/gemini-4-neon")
-                 ("debug" "github-copilot/gemini-4-neon")
-                 ("version"
-                  "- researcher: github-copilot/gemini-4-neon"
-                  "- architect: anthropic/claude-opus-5-5, high"
-                  "- reviewer: anthropic/claude-opus-5-5"
-                  "- security: anthropic/claude-sonnet-5")))
-        (let ((prompt (alist-get (car expected) my/eca-combined-routing-prompts nil nil #'equal)))
-          (dolist (route (cdr expected))
-            (should (string-match-p (regexp-quote route) prompt))))))
     (ert-run-tests-batch-and-exit)
   '';
   ecaJailProductionFile = pkgs.writeText "eca-jail-production.el" ecaElisp;
@@ -765,32 +707,16 @@ assert containsAll summary [
 ];
 assert containsAll ecaElisp [
   "(\"lead\" . \"Use the private Anthropic model profile"
-  "- remediator: anthropic/claude-opus-5-5, high"
+  "- remediator: anthropic/claude-opus-5-6, high"
   "(\"prreview\" . \"Use the private Anthropic model profile"
   "- researcher, verifier: anthropic/claude-haiku-4-5-20251001"
-  "- reviewer: anthropic/claude-opus-5-5"
+  "- reviewer: anthropic/claude-opus-5-6"
   "- security: anthropic/claude-sonnet-5"
   "(\"designer\" . \"Use the private Anthropic model profile"
-  "- architect: anthropic/claude-opus-5-5, high"
+  "- architect: anthropic/claude-opus-5-6, high"
   "- explorer, researcher, verifier: anthropic/claude-haiku-4-5-20251001"
   "(mapcar #'car my/eca-private-routing-prompts)"
-  "\"anthropic/claude-opus-5-5\""
-];
-assert containsAll ecaElisp [
-  "(\"lead\" . \"Use the combined model profile"
-  "(\"remediator\" . \"Use the combined model profile"
-  "(\"prreview\" . \"Use the combined model profile"
-  "(\"designer\" . \"Use the combined model profile"
-  "(\"debug\" . \"Use the combined model profile"
-  "(\"solo\" . \"Use the combined model profile"
-  "(\"docs\" . \"Use the combined model profile"
-  "(\"version\" . \"Use the combined model profile"
-  "- remediator: anthropic/claude-opus-5-5, high"
-  "- reviewer: anthropic/claude-opus-5-5"
-  "- security: anthropic/claude-sonnet-5"
-  "- researcher: github-copilot/gemini-4-neon"
-  "(mapcar #'car my/eca-combined-routing-prompts)"
-  "\"eb\"  'my/eca-combined-chat"
+  "\"anthropic/claude-opus-5-6\""
 ];
 assert containsAll (normalize solo) [
   "regardless of size"
