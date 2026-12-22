@@ -279,6 +279,10 @@ Bypassed only while the default value of `my/eca-jail-bypass' is non-nil."
           "em"  'eca-chat-select-model       ; Change model
           "ea"  'eca-chat-select-agent       ; Change agent
           "eA"  'eca-chat-cycle-agent        ; Cycle to next agent
+          ;; Completion, inline chat and rewrite
+          "et"  'eca-completion-mode         ; Toggle inline completion
+          "ei"  'eca-chat-inline-prompt      ; Inline chat at point/region
+          "ex"  'eca-rewrite                 ; Rewrite selected region
           ;; Context
           "e@"  'eca-chat-add-context-to-user-prompt  ; Add file/dir context
           ;; Tool call approval
