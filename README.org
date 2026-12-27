@@ -317,9 +317,11 @@ session-scoped:
 - ~nix~: ~develop~, ~sbt~, ~cabal~, ~npm~ and ~run~ execute jailed without the Nix daemon; ~build~, ~flake_check~, ~eval~ and the other read-only tools run outside, and ~build~ ignores ~devShell~. Only session roots allowed by ~nixMcp.roots~ / ~rootParents~ are exposed.
 - ~gh~: GitHub issues, PRs and Projects.
 - ~bus~: inter-agent message bus for concurrent subagents.
-- ~git~: only ~fetch~ and ~push~, against GitHub remotes of ~gitMcp.owners~;
-  repository hooks and config commands never run; ~git__push~ is auto-approved
-  only for the ~version~ agent.
+- ~git~: ~fetch~ and ~push~ against GitHub remotes of ~gitMcp.owners~, plus
+  local ~commit~ (onto a branch that is not checked out) and ~switch~ (move
+  HEAD and the index onto a delivered branch without writing files);
+  repository hooks never run. ~push~, ~commit~ and ~switch~ are auto-approved
+  only for the ~version~ agent and, without ~forceWithLease~, ~lead~.
 - ~docker~: when enabled (see below), only session containers are visible.
 
 ** Working in a jailed session

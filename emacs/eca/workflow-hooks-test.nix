@@ -434,6 +434,8 @@ assert containsAll designer [
   "set it to `stack`"
   "Every path changed by the plan belongs to exactly one layer"
   "Layers are a delivery grouping applied after the final gate"
+  "The `stack` delivery mode is a proposal, not the user's decision"
+  "`Delivery choice`"
 ];
 assert containsAll architect [
   "add a `PR stack` section"
@@ -441,7 +443,11 @@ assert containsAll architect [
 ];
 assert containsAll leadNorm [
   "PR stack delivery runs only when the plan's `PR stack` section"
-  "`git__commit`, `git__push`, `gh__pr_create`, and `gh__stack_link`"
+  "`git__commit`, `git__push`, `git__switch`, `gh__pr_create`, and `gh__stack_link`"
+  "ask the user with `eca__ask_user` how to deliver"
+  "`Delivery choice` field"
+  "Never commit, push, or open a pull request before the answer"
+  "finish with `git__switch` to the top layer's branch"
   "report the layer table for the `version` agent"
   "never `forceWithLease`"
   "call `gh__stack_link` with the pull request numbers bottom to top"
@@ -450,6 +456,8 @@ assert containsAll leadNorm [
 ];
 assert containsAll agentConfigs.version.content [
   "To deliver a plan's `PR stack`"
+  "ask the user with `eca__ask_user`"
+  "`git__switch` to the top layer's branch"
   "`gh__stack_link`"
   "in the language the plan records"
   "`gh__branch_rules` for the trunk and every layer branch"
@@ -1068,7 +1076,7 @@ assert pkgs.lib.hasPrefix "## Unjailed session" (builtins.readFile ./AGENTS-unja
 assert pkgs.lib.hasPrefix "### Containers" (builtins.readFile ./AGENTS-jail-docker.md);
 assert containsAll ecaElisp [ "\"eE\"  'my/eca-unjailed" ];
 assert containsAll emacsModule [
-  "matcher = \"git__(push|commit)\";"
+  "matcher = \"git__(push|commit|switch)\";"
   "bin/eca-version-git-mcp-approval"
   "matcher = \"gh__(pr_create|stack_link)\";"
   "bin/eca-gh-stack-approval"
@@ -1107,6 +1115,7 @@ pkgs.runCommand "eca-workflow-hooks-test"
     test "$(gitmcp_input lead '{"branch":"stack/one","setUpstream":true}' | gitmcp_hook | jq -r .approval)" = allow
     test "$(gitmcp_input lead '{"branch":"stack/one","forceWithLease":false}' | gitmcp_hook | jq -r .approval)" = allow
     test "$(gitmcp_input lead '{"branch":"stack/one","base":"main","paths":["a"],"message":"m"}' | gitmcp_hook | jq -r .approval)" = allow
+    test "$(gitmcp_input lead '{"branch":"stack/one"}' | gitmcp_hook | jq -r .approval)" = allow
     test -z "$(gitmcp_input lead '{"branch":"stack/one","forceWithLease":true}' | gitmcp_hook)"
     test -z "$(gitmcp_input lead '{"branch":"stack/one","forceWithLease":"yes"}' | gitmcp_hook)"
     test -z "$(gitmcp_input solo | gitmcp_hook)"

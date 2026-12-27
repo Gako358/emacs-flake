@@ -387,6 +387,91 @@ let
             self.assertTrue(all("SSH_AUTH_SOCK" not in record["env"] for record in records))
             self.assertTrue(any(record["env"].get("GIT_INDEX_FILE", "").startswith(str(self.client / ".git" / "git-mcp-commit-")) for record in records))
 
+        async def deliver_stack(self):
+            for name in ("drop.txt", "keep.txt", "staged.txt"):
+                (self.client / name).write_text("old\n")
+            self.run_git(["add", "."], self.client)
+            self.run_git(["commit", "--quiet", "-m", "more"], self.client)
+            (self.client / "file.txt").write_text("partial\n")
+            self.run_git(["add", "file.txt"], self.client)
+            (self.client / "file.txt").write_text("changed\n")
+            (self.client / "one [x].txt").write_text("one\n")
+            (self.client / "drop.txt").unlink()
+            (self.client / "keep.txt").write_text("unrelated\n")
+            (self.client / "staged.txt").write_text("unrelated\n")
+            self.run_git(["add", "staged.txt"], self.client)
+            (self.client / "untracked.txt").write_text("unrelated\n")
+            for branch, base, paths in (("stack/one", self.branch, ["file.txt", "one [x].txt"]), ("stack/two", "stack/one", ["drop.txt"])):
+                result = await self.app.execute("commit", {"root": str(self.client), "branch": branch, "base": base, "paths": paths, "message": "feat: layer"})
+                self.assertEqual(result["status"], "ok", result)
+
+        def git_state(self):
+            return [self.run_git(args, self.client) for args in (["symbolic-ref", "HEAD"], ["status", "--porcelain"], ["ls-files", "--stage"])]
+
+        def assert_no_scratch(self):
+            self.assertEqual([p.name for p in (self.client / ".git").iterdir() if p.name.startswith("git-mcp-")], [])
+
+        async def test_switch_leaves_only_unrelated_changes(self):
+            await self.deliver_stack()
+            trunk = self.run_git(["rev-parse", "HEAD"], self.client)
+            files = {p.name: p.read_text() for p in self.client.iterdir() if p.is_file()}
+            result = await self.app.execute("switch", {"root": str(self.client), "branch": "stack/two"})
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(self.run_git(["symbolic-ref", "HEAD"], self.client).strip(), "refs/heads/stack/two")
+            self.assertEqual(self.run_git(["status", "--porcelain"], self.client), " M keep.txt\nM  staged.txt\n?? untracked.txt\n")
+            self.assertEqual({p.name: p.read_text() for p in self.client.iterdir() if p.is_file()}, files)
+            self.assertEqual(self.run_git(["rev-parse", self.branch], self.client), trunk)
+            self.assert_no_scratch()
+            self.run_git(["switch", "--quiet", self.branch], self.client)
+            self.run_git(["merge", "--quiet", "--ff-only", "stack/two"], self.client)
+            self.assertEqual(self.run_git(["status", "--porcelain"], self.client), " M keep.txt\nM  staged.txt\n?? untracked.txt\n")
+
+        async def test_switch_to_same_commit_keeps_index(self):
+            self.run_git(["branch", "same"], self.client)
+            (self.client / "new.txt").write_text("new\n")
+            self.run_git(["add", "new.txt"], self.client)
+            result = await self.app.execute("switch", {"root": str(self.client), "branch": "same"})
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(self.run_git(["status", "--porcelain"], self.client), "A  new.txt\n")
+
+        async def test_switch_refuses_when_worktree_differs(self):
+            await self.deliver_stack()
+            edits = [("file.txt", "edited later\n"), ("drop.txt", "restored\n"), ("one [x].txt", None)]
+            for name, content in edits:
+                path = self.client / name
+                original = path.read_text() if path.exists() else None
+                path.unlink(missing_ok=True)
+                if content is not None:
+                    path.write_text(content)
+                before = self.git_state()
+                result = await self.app.execute("switch", {"root": str(self.client), "branch": "stack/two"})
+                self.assertEqual(result["status"], "worktree_differs", result)
+                self.assertIn(name, result["stdout"]["text"] + result["stderr"]["text"])
+                self.assertEqual(self.git_state(), before)
+                self.assert_no_scratch()
+                path.unlink(missing_ok=True)
+                if original is not None:
+                    path.write_text(original)
+
+        async def test_switch_refusals(self):
+            self.run_git(["branch", "other"], self.client)
+            self.run_git(["worktree", "add", "--quiet", "-b", "elsewhere", str(self.root / "linked")], self.client)
+            before = self.git_state()
+            for args, status in (
+                ({"branch": self.branch}, "branch_checked_out"),
+                ({"branch": "elsewhere"}, "branch_checked_out"),
+                ({"branch": "missing"}, "unknown_branch"),
+                ({"branch": "-bad"}, "invalid_arguments"),
+                ({}, "invalid_arguments"),
+                ({"branch": "other", "remote": "origin"}, "invalid_arguments"),
+            ):
+                result = await self.app.execute("switch", {"root": str(self.client), **args})
+                self.assertEqual(result["status"], status, result)
+            (self.client / ".git" / "rebase-merge").mkdir()
+            result = await self.app.execute("switch", {"root": str(self.client), "branch": "other"})
+            self.assertEqual(result["status"], "operation_in_progress", result)
+            self.assertEqual(self.git_state(), before)
+
         async def test_branch_validation_table(self):
             valid = ["main", "feature/foo-123", "release/1.2.3", "UPPER", "a-b_c.d", "a" * 200]
             invalid = ["-bad", "a..b", "a//b", "a@{b}", "a.lock", "feature/x.lock", "/a", "a/", "a.", "",
@@ -616,7 +701,7 @@ let
                 await clientRpc.notification("notifications/initialized")
                 self.assertIn("result", await clientRpc.request("ping"))
                 listed = (await clientRpc.request("tools/list"))["result"]["tools"]
-                self.assertEqual({tool["name"] for tool in listed}, {"fetch", "push", "commit"})
+                self.assertEqual({tool["name"] for tool in listed}, {"fetch", "push", "commit", "switch"})
                 for tool in listed:
                     self.assertEqual(tool["inputSchema"]["type"], "object")
                     self.assertFalse(tool["inputSchema"]["additionalProperties"])
@@ -685,7 +770,7 @@ let
                 await clientRpc.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}})
                 await clientRpc.notification("notifications/initialized")
                 listed = (await clientRpc.request("tools/list"))["result"]["tools"]
-                self.assertEqual({tool["name"] for tool in listed}, {"fetch", "push", "commit"})
+                self.assertEqual({tool["name"] for tool in listed}, {"fetch", "push", "commit", "switch"})
                 self.assertIn("result", await clientRpc.request("ping"))
                 bad = await clientRpc.request("tools/call", {"name": "push", "arguments": {"root": str(client)}})
                 self.assertTrue(bad["result"]["isError"])

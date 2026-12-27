@@ -38,23 +38,26 @@ let
     )
     PATH_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
     IDENTITY_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f<>]")
-    TOOLS = ("fetch", "push", "commit")
+    TOOLS = ("fetch", "push", "commit", "switch")
     DESCRIPTIONS = {
         "fetch": "Fetch all branches from a GitHub remote",
         "push": "Push a local branch to a GitHub remote",
         "commit": "Commit the working-tree state of paths onto branch, creating branch from base when it does not exist; HEAD, the index and the working tree are left untouched and hooks do not run",
+        "switch": "Move HEAD and the index onto a local branch whose changes are already in the working tree, so they stop showing as uncommitted; the working tree is never written, unrelated staged and unstaged changes are kept, and the call is refused with worktree_differs when a file changed between HEAD and branch does not match branch",
     }
     TOOL_ARGS = {
         "fetch": {"remote", "tags"},
         "push": {"remote", "branch", "remoteBranch", "forceWithLease", "setUpstream"},
         "commit": {"branch", "base", "paths", "message"},
+        "switch": {"branch"},
     }
     LIMIT = 65536
     CLEANUP = 2.0
+    IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer")
     MAX_TIMEOUT = 600
     MAX_PATHS = 1000
     MAX_MESSAGE = 65536
-    DEFAULT_TIMEOUT = {"fetch": 120, "push": 120, "commit": 60}
+    DEFAULT_TIMEOUT = {"fetch": 120, "push": 120, "commit": 60, "switch": 60}
     # ECA abandons a tool call after 120s without a response or progress notification.
     HEARTBEAT = 15.0
 
@@ -154,7 +157,7 @@ let
                 "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT},
             }
             required: list[str] = []
-            if tool != "commit":
+            if tool in ("fetch", "push"):
                 props["remote"] = {"type": "string", "pattern": REMOTE_RE.pattern, "maxLength": 64}
             if tool == "fetch":
                 props["tags"] = {"type": "boolean"}
@@ -164,6 +167,9 @@ let
                 props["paths"] = {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 1024}, "minItems": 1, "maxItems": MAX_PATHS, "uniqueItems": True}
                 props["message"] = {"type": "string", "minLength": 1, "maxLength": MAX_MESSAGE}
                 required = ["branch", "paths", "message"]
+            elif tool == "switch":
+                props["branch"] = {"type": "string", "maxLength": 200}
+                required = ["branch"]
             else:
                 props["branch"] = {"type": "string", "maxLength": 200}
                 props["remoteBranch"] = {"type": "string", "maxLength": 200}
@@ -234,6 +240,17 @@ let
                 for ref in (branch, base):
                     if ref is not None and not await self._check_ref_format(ref):
                         return root, None, "invalid_arguments"
+                return root, parsed, None
+            if tool == "switch":
+                branch = args.get("branch")
+                if not isinstance(branch, str) or not BRANCH_RE.fullmatch(branch):
+                    return None, None, "invalid_arguments"
+                parsed["branch"] = branch
+                root, error = self._root(args)
+                if error:
+                    return root, None, error
+                if not await self._check_ref_format(branch):
+                    return root, None, "invalid_arguments"
                 return root, parsed, None
             remote = args.get("remote", "origin")
             if not isinstance(remote, str) or not REMOTE_RE.fullmatch(remote):
@@ -413,18 +430,21 @@ let
                     return result
             return result
 
+        def _finisher(self, tool, root, started):
+            def finish(status, result=None, data=None):
+                duration = int((time.monotonic() - started) * 1000)
+                error = None if status == "ok" else {"message": status}
+                if result is None:
+                    return self.envelope(tool, root, status, duration=duration, error=error, data=data)
+                return self.envelope(tool, root, status, result["argv"], result["exitCode"], duration, result["stdout"], result["stderr"], error, data)
+            return finish
+
         async def _commit(self, root, parsed, started):
             repo = self.roots[root]
             gitDir, commonDir = repo["gitDir"], repo["commonDir"]
             branch, base, timeout = parsed["branch"], parsed["base"], parsed["timeoutSeconds"]
             harden = self._harden(gitDir, root)
-
-            def finish(status, result=None, data=None):
-                duration = int((time.monotonic() - started) * 1000)
-                error = None if status == "ok" else {"message": status}
-                if result is None:
-                    return self.envelope("commit", root, status, duration=duration, error=error, data=data)
-                return self.envelope("commit", root, status, result["argv"], result["exitCode"], duration, result["stdout"], result["stderr"], error, data)
+            finish = self._finisher("commit", root, started)
 
             head = await self._exec(harden + ["symbolic-ref", "--quiet", "HEAD"], commonDir, 30)
             if head["status"] == "ok" and head["stdout"]["text"].strip() == f"refs/heads/{branch}":
@@ -473,6 +493,63 @@ let
                     except FileNotFoundError:
                         pass
 
+        async def _switch(self, root, parsed, started):
+            repo = self.roots[root]
+            gitDir, commonDir = repo["gitDir"], repo["commonDir"]
+            branch, timeout = parsed["branch"], parsed["timeoutSeconds"]
+            harden = self._harden(gitDir, root)
+            finish = self._finisher("switch", root, started)
+
+            if any(os.path.lexists(os.path.join(gitDir, name)) for name in IN_PROGRESS):
+                return finish("operation_in_progress")
+            target = await self._rev_parse(gitDir, root, commonDir, f"refs/heads/{branch}^{{commit}}")
+            if target is None:
+                return finish("unknown_branch")
+            head = await self._rev_parse(gitDir, root, commonDir, "HEAD^{commit}")
+            if head is None:
+                return finish("unknown_head")
+            checkedOut = await self._exec(harden + ["for-each-ref", "--format=%(worktreepath)", f"refs/heads/{branch}"], commonDir, 30)
+            if checkedOut["status"] != "ok":
+                return finish("execution_error", checkedOut)
+            if checkedOut["stdout"]["text"].strip():
+                return finish("branch_checked_out")
+            scratch = os.path.join(gitDir, f"git-mcp-switch-{secrets.token_hex(8)}")
+            index, paths = scratch + ".index", scratch + ".paths"
+            indexEnv = {"GIT_INDEX_FILE": index}
+            fromPaths = [f"--pathspec-from-file={paths}", "--pathspec-file-nul"]
+            try:
+                result = await self._exec(harden + ["diff-tree", "-r", "-z", "--name-only", "--no-renames", f"--output={paths}", head, target], commonDir, timeout)
+                if result["status"] != "ok":
+                    return finish("execution_error", result)
+                # An empty pathspec file would make reset apply to the whole index.
+                if os.path.getsize(paths):
+                    result = await self._exec(harden + ["read-tree", head], commonDir, timeout, indexEnv)
+                    if result["status"] != "ok":
+                        return finish("execution_error", result)
+                    # Fails when a path added by the branch is missing from the working tree.
+                    result = await self._exec(harden + ["--literal-pathspecs", "add", "--all", *fromPaths], commonDir, timeout, indexEnv)
+                    if result["status"] != "ok":
+                        return finish("worktree_differs", result)
+                    result = await self._exec(harden + ["write-tree"], commonDir, timeout, indexEnv)
+                    if result["status"] != "ok":
+                        return finish("execution_error", result)
+                    tree = result["stdout"]["text"].strip()
+                    if tree != await self._rev_parse(gitDir, root, commonDir, f"{target}^{{tree}}"):
+                        return finish("worktree_differs", await self._exec(harden + ["diff-tree", "-r", "--name-only", "--no-renames", target, tree], commonDir, timeout))
+                    result = await self._exec(harden + ["--literal-pathspecs", "reset", "--quiet", *fromPaths, target], commonDir, timeout)
+                    if result["status"] != "ok":
+                        return finish("execution_error", result)
+                result = await self._exec(harden + ["symbolic-ref", "-m", "git-mcp switch", "HEAD", f"refs/heads/{branch}"], commonDir, timeout)
+                if result["status"] != "ok":
+                    return finish("execution_error", result)
+                return finish("ok", result, {"branch": branch, "commit": target, "previousCommit": head})
+            finally:
+                for path in (index, index + ".lock", paths):
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        pass
+
         async def execute(self, tool, args):
             started = time.monotonic()
             if tool not in TOOLS:
@@ -484,6 +561,8 @@ let
             async with lock:
                 if tool == "commit":
                     return await self._commit(root, parsed, started)
+                if tool == "switch":
+                    return await self._switch(root, parsed, started)
                 repo = self.roots[root]
                 gitDir, commonDir = repo["gitDir"], repo["commonDir"]
                 raw = await self._git_config_get(commonDir, parsed["remote"])

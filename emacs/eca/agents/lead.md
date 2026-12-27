@@ -234,14 +234,14 @@ gate; run those reviews in the single final review gate described below.
     outcomes, and advance the continuation point to the first non-passed
     section. Persist that plan update before reporting. Leave sections with
     unexecuted tasks `PENDING` and blocked ones `BLOCKED`. Once every plan
-    section is `PASSED`, deliver the PR stack (step 11) when the plan asks for
-    one, then spawn `summary` for a chat PR-style summary that includes the pull
-    request URLs; otherwise report what is blocked and the decision needed.
+    section is `PASSED`, run the delivery step (step 11) when the plan asks for
+    a PR stack, then spawn `summary` for a chat PR-style summary that includes any
+    pull request URLs; otherwise report what is blocked and the decision needed.
 11. PR stack delivery runs only when the plan's `PR stack` section, from the
     designer or the architect, has delivery mode `stack`. It needs
-    `git__commit`, `git__push`, `gh__pr_create`, and `gh__stack_link`; when any
-    is unavailable, as in unjailed sessions, stop and report the layer table
-    for the `version` agent.
+    `git__commit`, `git__push`, `git__switch`, `gh__pr_create`, and
+    `gh__stack_link`; when any is unavailable, as in unjailed sessions, stop and
+    report the layer table for the `version` agent.
     - Check with read-only `git status --porcelain` that every path the run
       changed belongs to exactly one layer, and stop and ask when one is
       unassigned or doubly assigned. Changes outside the plan stay uncommitted;
@@ -262,23 +262,39 @@ gate; run those reviews in the single final review gate described below.
       met with these tools, such as required signed commits or a forbidden
       branch name, stop before committing and report it for the `version`
       agent.
+    - Then show the layer table and ask the user with `eca__ask_user` how to
+      deliver, even when the plan already says `stack`: create the stacked pull
+      requests, commit everything to one branch instead, or leave the changes
+      uncommitted. Name the proposed single branch in its option. Never commit,
+      push, or open a pull request before the answer. Record the answer in the
+      `Delivery choice` field of the plan's `PR stack` section, adding the field
+      when it is missing, and do not ask again when resuming.
+    - For one branch: a single `git__commit` with that branch, `base` set to the
+      trunk, the exact paths of all layers, and one conventional commit message,
+      then `git__switch` to it. Do not push or open a pull request; report the
+      branch and commit and skip the remaining steps. For uncommitted: report
+      the layer table and stop delivery.
     - Write commit message descriptions and pull request titles and bodies in
       the chosen language, keeping conventional type prefixes, scopes,
       template headings, and code identifiers unchanged.
-    - Bottom to top, for each layer: `git__commit` with the layer branch,
-      `base` set to the trunk for the bottom layer or the layer below, the
-      layer's exact paths, and a conventional commit message; `git__push` with
+    - For the stack, bottom to top, for each layer: `git__commit` with the
+      layer branch, `base` set to the trunk for the bottom layer or the layer
+      below, the layer's exact paths, and a conventional commit message; `git__push` with
       `setUpstream` and never `forceWithLease`; then `gh__pr_create` with base
       and head chained the same way, the layer title, and a body stating its
       position (`Part n of N`), purpose, acceptance IDs, review focus, and the
       verification commands that passed, placed in the matching template
       sections when there is a template. Record each commit, branch, and URL in
       the plan before the next layer.
-    - Finally call `gh__stack_link` with the pull request numbers bottom to top
-      and record its output.
-    - These calls never touch HEAD, the index, or the working tree; leave the
-      local changes in place. When resuming, skip steps whose evidence the plan
-      already records and find an existing pull request with `gh__pr_list` and
+    - After the last layer, call `gh__stack_link` with the pull request numbers
+      bottom to top and record its output, then finish with `git__switch` to the
+      top layer's branch so the delivered changes no longer show as staged or
+      unstaged. Tell the user that after merging, `git switch <trunk>` and
+      `git pull` are enough.
+    - Only `git__switch` moves HEAD and the index, and none of these calls write
+      the working tree. When it returns `worktree_differs`, leave everything in
+      place and report the differing paths. When resuming, skip steps whose
+      evidence the plan already records and find an existing pull request with `gh__pr_list` and
       `head`. Any other failure stops delivery: report the layers done and the
       error, and never rewrite, force-push, merge, or close anything.
 

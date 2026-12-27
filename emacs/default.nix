@@ -222,9 +222,9 @@ let
     toolCall.approval.allow.git__fetch = { };
     hooks.version-git-mcp-approval = {
       type = "preToolCall";
-      matcher = "git__(push|commit)";
+      matcher = "git__(push|commit|switch)";
       visible = false;
-      description = "Auto-approve git__push and git__commit calls by the version agent and non-force calls by the lead agent";
+      description = "Auto-approve git__push, git__commit and git__switch calls by the version agent and non-force calls by the lead agent";
       actions = [ { type = "shell"; file = "${ecaHooks.gitMcpApproval}/bin/eca-version-git-mcp-approval"; } ];
     };
   };
