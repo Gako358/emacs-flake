@@ -64,7 +64,10 @@ let
     PR_COMPARE_JQ = "{status,ahead_by,behind_by,commits:[.commits[]|{sha,message:.commit.message}],files:[.files[]|{filename,status,additions,deletions,patch}]}"
     PR_THREADS_QUERY = "query($owner:String!,$name:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$name){pullRequest(number:$number){url state headRefOid author{login} reviews(last:50){nodes{id state body submittedAt commit{oid} author{login}}} comments(last:50){nodes{id body createdAt author{login}}} reviewThreads(last:100){nodes{id isResolved isOutdated path line comments(first:20){nodes{id body createdAt author{login}}}}}}}}"
     PR_INBOX_FIELDS = "number title url isDraft createdAt updatedAt additions deletions changedFiles headRefName headRefOid baseRefName mergeable reviewDecision author{login} repository{nameWithOwner} milestone{title dueOn} labels(first:20){nodes{name}} viewerLatestReview{state submittedAt commit{oid}} commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}"
-    PR_INBOX_JQ = '.data|[to_entries[]|select(.key|test("^(requested|assigned)[0-9]+$"))] as $searches|{viewer:.viewer.login,truncated:any($searches[];.value.issueCount>(.value.nodes|length)),pulls:[[$searches[]|(.key|if startswith("requested") then "review_requested" else "assigned" end) as $reason|.value.nodes[]|.+{reason:$reason}]|group_by(.url)[]|(.[0]|del(.reason,.commits))+{reasons:([.[].reason]|unique),author:.[0].author.login,repository:.[0].repository.nameWithOwner,labels:[.[0].labels.nodes[].name],lastCommitAt:.[0].commits.nodes[0].commit.committedDate,ciState:.[0].commits.nodes[0].commit.statusCheckRollup.state}]}'
+    # GitHub aborts API requests after 10s, so each search page is its own request.
+    PR_INBOX_PAGE = 25
+    PR_INBOX_MAX_PAGES = 2
+    PR_INBOX_QUERY = f"query($search:String!,$after:String){{viewer{{login}} search(type:ISSUE,first:{PR_INBOX_PAGE},query:$search,after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{...on PullRequest{{{PR_INBOX_FIELDS}}}}}}}}}"
     PR_REVIEW_JQ = "{id,state,html_url,commit_id}"
     RUN_VIEW_FIELDS = "databaseId,name,displayTitle,workflowName,event,headBranch,headSha,status,conclusion,attempt,url,createdAt,updatedAt,jobs"
     CODE_SEARCH_FIELDS = "path,sha,textMatches,url"
@@ -97,7 +100,7 @@ let
         "project_item_add": ("Add an issue or pull request to a project", {**PROJECT_ARG, "url": "url"}, ["owner", "number", "url"]),
         "project_item_edit": ("Set one field value on a project item by field name", {**PROJECT_ARG, "url": "url", "field": "line", "value": "line", "text": "line", "numberValue": "float", "date": "date", "iterationId": "nodeid", "clear": "bool"}, ["owner", "number", "url", "field"]),
         "pr_list": ("List pull requests, optionally only those whose head is one branch", {**REPO_ARG, "head": "branch", "state": "prstate", "limit": "limit"}, ["repo"]),
-        "pr_inbox": ("List open pull requests of all configured owners that request the authenticated user's review or are assigned to them, with size, CI state, mergeability and the user's latest review; truncated is true when a search matched more than it returned", {}, []),
+        "pr_inbox": ("List open pull requests of all configured owners that request the authenticated user's review, with size, CI state, mergeability and the user's latest review; truncated is true when a search matched more than it returned", {}, []),
         "pr_view": ("View a pull request's description, state, head and base commits", ISSUE_ARG, ["repo", "number"]),
         "pr_diff": ("Show a pull request's full unified diff as stdout text", ISSUE_ARG, ["repo", "number"]),
         "pr_compare": ("Compare two commits of a repository with per-file patches", {**REPO_ARG, "base": "sha", "head": "sha"}, ["repo", "base", "head"]),
@@ -270,14 +273,6 @@ let
                 return "unauthorized_owner"
             return None
 
-        def inbox_query(self):
-            searches = " ".join(
-                f'{alias}{i}:search(type:ISSUE,first:50,query:"is:pr is:open archived:false {qualifier}:@me user:{owner}"){{issueCount nodes{{...pull}}}}'
-                for i, owner in enumerate(sorted(self.owners))
-                for alias, qualifier in (("requested", "review-requested"), ("assigned", "assignee"))
-            )
-            return f"query{{viewer{{login}} {searches}}} fragment pull on PullRequest{{{PR_INBOX_FIELDS}}}"
-
         def command(self, tool, args):
             stdin = None
             if tool == "issue_list":
@@ -337,8 +332,6 @@ let
             elif tool == "pr_list":
                 argv = ["pr", "list", f"--repo={args['repo']}", f"--state={args.get('state', 'open')}", f"--limit={args.get('limit', 30)}", f"--json={PR_LIST_FIELDS}"]
                 if "head" in args: argv.append(f"--head={args['head']}")
-            elif tool == "pr_inbox":
-                argv = ["api", "graphql", f"--raw-field=query={self.inbox_query()}", f"--jq={PR_INBOX_JQ}"]
             elif tool in {"pr_view", "pr_wait"}:
                 argv = ["pr", "view", str(args["number"]), f"--repo={args['repo']}", f"--json={PR_VIEW_FIELDS if tool == 'pr_view' else PR_WAIT_FIELDS}"]
             elif tool == "pr_diff":
@@ -472,8 +465,10 @@ let
             invalid = self.validate(tool, args)
             if invalid:
                 return self.envelope(tool, invalid, duration=int((time.monotonic() - started) * 1000), error={"message": invalid})
-            argv, stdin = self.command(tool, args)
             timeout = args.get("timeoutSeconds", DEFAULT_TIMEOUT)
+            if tool == "pr_inbox":
+                return await self.inbox(timeout, started)
+            argv, stdin = self.command(tool, args)
             if tool == "pr_wait":
                 return await self.wait(args, argv, timeout, started)
             if tool == "pr_create":
@@ -512,6 +507,44 @@ let
             kept = "\n".join(lines[-count:])
             size = len(kept.encode("utf-8"))
             return {**out, "text": kept, "capturedBytes": size, "discardedBytes": out["discardedBytes"] + out["capturedBytes"] - size, "truncated": True}
+
+        @staticmethod
+        def inbox_pull(node):
+            commit = node["commits"]["nodes"][0]["commit"]
+            return {
+                **{key: value for key, value in node.items() if key != "commits"},
+                "author": (node["author"] or {}).get("login"),
+                "repository": node["repository"]["nameWithOwner"],
+                "labels": [label["name"] for label in node["labels"]["nodes"]],
+                "lastCommitAt": commit["committedDate"],
+                "ciState": (commit["statusCheckRollup"] or {}).get("state"),
+            }
+
+        async def inbox(self, timeout, started):
+            deadline = started + timeout
+            pulls = {}
+            truncated = False
+            for owner in sorted(self.owners):
+                argv = ["api", "graphql", f"--raw-field=query={PR_INBOX_QUERY}", f"--raw-field=search=is:pr is:open archived:false review-requested:@me user:{owner}"]
+                cursor = []
+                for _ in range(PR_INBOX_MAX_PAGES):
+                    result = await self.run("pr_inbox", argv + cursor, None, max(0, deadline - time.monotonic()), started)
+                    if result["status"] != "ok":
+                        return result
+                    try:
+                        data = result["data"]["data"]
+                        viewer = data["viewer"]["login"]
+                        page = data["search"]["pageInfo"]
+                        more = page["hasNextPage"]
+                        cursor = [f"--raw-field=after={page['endCursor']}"]
+                        pulls.update((node["url"], self.inbox_pull(node)) for node in data["search"]["nodes"])
+                    except (AttributeError, IndexError, KeyError, TypeError):
+                        return {**result, "status": "invalid_output", "error": {"message": "invalid_output"}}
+                    if not more:
+                        break
+                truncated = truncated or more
+            data = {"viewer": viewer, "truncated": truncated, "pulls": [pulls[url] for url in sorted(pulls)]}
+            return self.envelope("pr_inbox", argv=result["argv"], exit_code=result["exitCode"], duration=result["durationMs"], parsed=True, data=data)
 
         async def wait(self, args, argv, timeout, started):
             deadline = started + args.get("waitSeconds", DEFAULT_WAIT)

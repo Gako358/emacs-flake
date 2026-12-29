@@ -1,4 +1,4 @@
-{ runCommand, writeText, writeTextFile, python3Packages, gh-mcp, gh, gh-stack, git, cacert, gojq }:
+{ runCommand, writeText, writeTextFile, python3Packages, gh-mcp, gh, gh-stack, git, cacert }:
 let
   python = python3Packages.python.withPackages (ps: [ ps.mcp ]);
   fakeGhText = ''
@@ -62,9 +62,7 @@ let
     import asyncio
     import json
     import os
-    import re
     import stat
-    import subprocess
     import sys
     import tempfile
     import unittest
@@ -219,36 +217,49 @@ let
             self.assertIn("object Main", source["stdout"]["text"])
             self.assertEqual(self.records()[-1]["argv"], ["api", "repos/acme/app/contents/src/My%20File%231%3F.scala?ref=" + "a" * 40, "--header=Accept: application/vnd.github.raw+json"])
 
-        async def test_pr_inbox_searches_only_configured_owners(self):
+        @staticmethod
+        def inbox_node(number, **extra):
+            return {"number": number, "url": f"https://github.com/acme/app/pull/{number}", "author": {"login": "bob"}, "repository": {"nameWithOwner": "acme/app"}, "labels": {"nodes": [{"name": "bug"}]}, "commits": {"nodes": [{"commit": {"committedDate": "2026-01-02T00:00:00Z", "statusCheckRollup": {"state": "SUCCESS"}}}]}, **extra}
+
+        @staticmethod
+        def inbox_page(*nodes, cursor=None):
+            return {"data": {"viewer": {"login": "me"}, "search": {"pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor}, "nodes": list(nodes)}}}
+
+        async def test_pr_inbox_searches_only_configured_owners_one_page_per_request(self):
+            self.sequence([self.inbox_page(cursor="abc=="), self.inbox_page()])
             result = await self.app.execute("pr_inbox", {})
-            self.assertEqual(result["status"], "ok")
-            argv = self.records()[-1]["argv"]
-            self.assertEqual(argv[:2] + argv[3:], ["api", "graphql", "--jq=" + server.PR_INBOX_JQ])
-            self.assertEqual(re.findall(r'(\w+):search\(type:ISSUE,first:50,query:"([^"]*)"\)', argv[2]), [
-                ("requested0", "is:pr is:open archived:false review-requested:@me user:acme"),
-                ("assigned0", "is:pr is:open archived:false assignee:@me user:acme"),
-                ("requested1", "is:pr is:open archived:false review-requested:@me user:team-x"),
-                ("assigned1", "is:pr is:open archived:false assignee:@me user:team-x"),
+            self.assertEqual(result["status"], "ok", result)
+            self.assertEqual(result["data"], {"viewer": "me", "truncated": False, "pulls": []})
+            requested = "--raw-field=search=is:pr is:open archived:false review-requested:@me user:"
+            base = ["api", "graphql", "--raw-field=query=" + server.PR_INBOX_QUERY]
+            self.assertEqual([r["argv"] for r in self.records()], [
+                [*base, requested + "acme"],
+                [*base, requested + "acme", "--raw-field=after=abc=="],
+                [*base, requested + "team-x"],
             ])
-            self.assertEqual(argv[2].count("{"), argv[2].count("}"))
+            self.assertEqual(server.PR_INBOX_QUERY.count("{"), server.PR_INBOX_QUERY.count("}"))
+            self.assertIn("search(type:ISSUE,first:25,query:$search,after:$after)", server.PR_INBOX_QUERY)
 
-        def test_pr_inbox_jq_merges_reasons_and_flags_truncation(self):
-            def pull(number, **extra):
-                return {"number": number, "url": f"https://github.com/acme/app/pull/{number}", "author": {"login": "bob"}, "repository": {"nameWithOwner": "acme/app"}, "labels": {"nodes": [{"name": "bug"}]}, "commits": {"nodes": [{"commit": {"committedDate": "2026-01-02T00:00:00Z", "statusCheckRollup": {"state": "SUCCESS"}}}]}, **extra}
+        async def test_pr_inbox_merges_pages_and_flags_truncation(self):
+            bare = self.inbox_node(2, author=None, labels={"nodes": []}, commits={"nodes": [{"commit": {"committedDate": "2026-01-02T00:00:00Z", "statusCheckRollup": None}}]})
+            self.sequence([self.inbox_page(bare, cursor="a"), self.inbox_page(self.inbox_node(1)), self.inbox_page(self.inbox_node(1))])
+            merged = await self.app.execute("pr_inbox", {})
+            self.assertEqual(merged["data"], {"viewer": "me", "truncated": False, "pulls": [
+                {"number": 1, "url": "https://github.com/acme/app/pull/1", "author": "bob", "repository": "acme/app", "labels": ["bug"], "lastCommitAt": "2026-01-02T00:00:00Z", "ciState": "SUCCESS"},
+                {"number": 2, "url": "https://github.com/acme/app/pull/2", "author": None, "repository": "acme/app", "labels": [], "lastCommitAt": "2026-01-02T00:00:00Z", "ciState": None},
+            ]})
+            self.sequence([self.inbox_page(self.inbox_node(1), cursor="a"), self.inbox_page(self.inbox_node(2), cursor="b"), self.inbox_page()])
+            capped = await self.app.execute("pr_inbox", {})
+            self.assertTrue(capped["data"]["truncated"])
+            self.assertEqual(len(self.records()), 3)
 
-            def inbox(**searches):
-                response = {"data": {"viewer": {"login": "me"}, **searches}}
-                return json.loads(subprocess.run(["${gojq}/bin/gojq", server.PR_INBOX_JQ], input=json.dumps(response), capture_output=True, text=True, check=True).stdout)
-
-            bare = pull(2, author=None, labels={"nodes": []}, commits={"nodes": [{"commit": {"committedDate": "2026-01-02T00:00:00Z", "statusCheckRollup": None}}]})
-            merged = inbox(requested0={"issueCount": 1, "nodes": [pull(1)]}, assigned0={"issueCount": 2, "nodes": [pull(1), bare]})
-            self.assertEqual((merged["viewer"], merged["truncated"]), ("me", False))
-            self.assertEqual(merged["pulls"], [
-                {"number": 1, "url": "https://github.com/acme/app/pull/1", "author": "bob", "repository": "acme/app", "labels": ["bug"], "reasons": ["assigned", "review_requested"], "lastCommitAt": "2026-01-02T00:00:00Z", "ciState": "SUCCESS"},
-                {"number": 2, "url": "https://github.com/acme/app/pull/2", "author": None, "repository": "acme/app", "labels": [], "reasons": ["assigned"], "lastCommitAt": "2026-01-02T00:00:00Z", "ciState": None},
-            ])
-            self.assertTrue(inbox(requested0={"issueCount": 51, "nodes": [pull(1)]})["truncated"])
-            self.assertEqual(inbox(requested0={"issueCount": 0, "nodes": []}), {"viewer": "me", "truncated": False, "pulls": []})
+        async def test_pr_inbox_never_returns_partial_results(self):
+            self.sequence([self.inbox_page(self.inbox_node(1)), {"exit": 1, "stderr": "invalid character '<' looking for beginning of value"}])
+            failed = await self.app.execute("pr_inbox", {})
+            self.assertEqual((failed["status"], failed["data"]), ("execution_error", None))
+            self.assertEqual(len(self.records()), 2)
+            self.sequence([{"data": None}])
+            self.assertEqual((await self.app.execute("pr_inbox", {}))["status"], "invalid_output")
 
         async def test_job_log_returns_last_lines(self):
             self.config({"mode": "lines", "count": 1000})
