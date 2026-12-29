@@ -52,7 +52,7 @@ Task: ")
         ("prreview" . "Use the private Anthropic model profile for this entire task.
 
 When spawning review agents, explicitly override their configured model and variant as follows:
-- researcher, verifier: anthropic/claude-haiku-4-5-20251001
+- researcher: anthropic/claude-haiku-4-5-20251001
 - reviewer: anthropic/claude-opus-5-6
 - security: anthropic/claude-sonnet-5
 
@@ -61,11 +61,7 @@ Do not substitute another model if one is unavailable.
 Task: ")
         ("watcher" . "Use the private Anthropic model profile for this entire task.
 
-When spawning review agents, explicitly override their configured model and variant as follows:
-- reviewer: anthropic/claude-opus-5-6
-- security: anthropic/claude-sonnet-5
-
-Do not substitute another model if one is unavailable.
+When spawning researcher, explicitly override its configured model with anthropic/claude-haiku-4-5-20251001. Do not substitute another model if it is unavailable.
 
 Task: ")
         ("designer" . "Use the private Anthropic model profile for this entire task.
@@ -93,8 +89,6 @@ Task: ")
 When spawning normal agents, explicitly override their configured model and variant as follows:
 - researcher: anthropic/claude-haiku-4-5-20251001
 - architect: anthropic/claude-opus-5-6, high
-- reviewer: anthropic/claude-opus-5-6
-- security: anthropic/claude-sonnet-5
 
 Do not substitute another model if one is unavailable.
 

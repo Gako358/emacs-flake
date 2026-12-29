@@ -152,6 +152,7 @@ let
       gh__project_field_list = { };
       gh__project_item_list = { };
       gh__pr_list = { };
+      gh__pr_inbox = { };
       gh__pr_view = { };
       gh__pr_diff = { };
       gh__pr_compare = { };
@@ -170,7 +171,7 @@ let
       type = "preToolCall";
       matcher = "gh__pr_review";
       visible = false;
-      description = "Auto-approve PR reviews posted by the version agent and COMMENT reviews posted by the watcher agent";
+      description = "Auto-approve PR reviews posted by the prreview agent";
       actions = [ { type = "shell"; file = "${ecaHooks.prReviewApproval}/bin/eca-pr-review-approval"; } ];
     };
     hooks.gh-stack-approval = {
@@ -199,7 +200,7 @@ let
       type = "preToolCall";
       matcher = "eca__edit_file";
       visible = false;
-      description = "Auto-approve version-agent edits to the learned review standards file";
+      description = "Auto-approve prreview-agent edits to the learned review standards file";
       actions = [ { type = "shell"; file = "${ecaHooks.reviewStandardsApproval cfg.eca.reviewStandardsFile}/bin/eca-review-standards-approval"; } ];
     };
   };
@@ -455,9 +456,10 @@ in
         description = ''
           Absolute path to the writable checkout of the `review-standards`
           skill. When set, it is named in `~/.config/eca/AGENTS.md` and the
-          `version` agent records the review conventions it learns from
+          `prreview` agent records the review conventions it learns from
           engineers' pull request comments there, with its edits to that one
-          file auto-approved, then commits and pushes that file alone. When `null`, learned conventions are only reported.
+          file auto-approved, and leaves them uncommitted. When `null`, learned
+          conventions are only reported.
         '';
       };
 
@@ -567,8 +569,7 @@ in
             GitHub users or organizations whose repositories and Projects the
             GitHub MCP server may access. Read tools are auto-approved; write
             tools follow the default approval policy, except that
-            `gh__pr_review` is auto-approved for the `version` agent and,
-            for `COMMENT` reviews only, the `watcher` agent.
+            `gh__pr_review` is auto-approved for the `prreview` agent.
           '';
         };
       };

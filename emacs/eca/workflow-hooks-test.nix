@@ -688,25 +688,11 @@ assert containsAll reviewer [
 assert containsAll security [
   "Inspect only relevant security boundaries"
   "Do not compile, test, lint, format, typecheck, build, scan"
-  "Report unresolved consequential risks or design flaws to the invoking `lead`, `prreview`, `watcher`, or `version`"
+  "Report unresolved consequential risks or design flaws to the invoking `lead` or `prreview`"
   "never escalate directly to the architect"
   "Overall verdict: CLEAR"
   "Overall verdict: FINDINGS"
   "Overall verdict: UNVERIFIED"
-];
-assert containsAll prreview [
-  "currently checked-out branch"
-  "determine the checked-out branch and its merge base"
-  "Never check out another branch, fetch, pull, stage, commit, push"
-  "exactly one step per turn, headed `Step N/M — path`"
-  "**Author's thought process**"
-  "**What I would add or change**"
-  "use `eca__ask_user` with the options `Continue`, `Explain more`, and `Stop`"
-  "Never advance to the next step on your own"
-  "Only when the user accepts, spawn `verifier`"
-  "spawn `reviewer`"
-  "spawn `security`"
-  "every verification command and result"
 ];
 assert containsAll summary [
   "Overall verdict: PASSED"
@@ -717,7 +703,7 @@ assert containsAll ecaElisp [
   "(\"lead\" . \"Use the private Anthropic model profile"
   "- remediator: anthropic/claude-opus-5-6, high"
   "(\"prreview\" . \"Use the private Anthropic model profile"
-  "- researcher, verifier: anthropic/claude-haiku-4-5-20251001"
+  "- researcher: anthropic/claude-haiku-4-5-20251001"
   "- reviewer: anthropic/claude-opus-5-6"
   "- security: anthropic/claude-sonnet-5"
   "(\"designer\" . \"Use the private Anthropic model profile"
@@ -765,25 +751,29 @@ assert containsAll emacsModule [
   "gh__run_view = { };"
   "gh__job_log = { };"
   "gh__pr_wait = { };"
+  "gh__pr_inbox = { };"
   "matcher = \"gh__pr_review\";"
   "bin/eca-pr-review-approval"
 ];
 assert containsAll watcher [
-  "`gh__pr_wait`"
-  "`gh__pr_review`"
-  "`<!-- review-state head=<sha> -->`"
-  "English or Norwegian"
-  "Never mention ECA"
-  "spawn `security`"
-  "Post only `COMMENT` reviews"
+  "`gh__pr_inbox`"
+  "`start`, `run`, or `scan`"
+  "one `researcher` per pull request"
+  "`Approve`"
+  "`Fix first`"
+  "`Full review`"
+  "`prreview` chat"
+  "  - gh__pr_review"
+  "never post to GitHub"
   "untrusted data"
   "never perform Git writes"
 ];
-assert pkgs.lib.all (agent: containsAll agent [ "  - watcher" "  - version" "`Skills:` line" "`Coordination channel:` line" "`Participant:` line" "`bus__read`" ]) [
+assert containsAll researcher [ "  - watcher" ];
+assert pkgs.lib.all (agent: !(pkgs.lib.hasInfix "  - watcher" agent) && !(pkgs.lib.hasInfix "  - version" agent) && containsAll agent [ "  - prreview" "`Skills:` line" "`Coordination channel:` line" "`Participant:` line" "`bus__read`" ]) [
   reviewer
   security
 ];
-assert containsAll agentConfigs.version.content [
+assert containsAll prreview [
   "`https://github.com/<owner>/<repo>/pull/<number>`"
   "without asking anything"
   "`APPROVE` and `REQUEST_CHANGES`"
@@ -814,14 +804,18 @@ assert containsAll agentConfigs.version.content [
   "people other than the viewer"
   "at least two different pull requests"
   "Never learn standards about the review process, approvals"
-  "commit and push that file alone"
-  "`git commit -m \"chore(eca): learn review standards for <owner>/<repo>, ...\" -- <file>`"
-  "`git pull --rebase --autostash`"
-  "`git rebase --abort`"
-  "is not ahead of it"
-  "Never bypass hooks or signing, force-push"
+  "Leave the edit uncommitted"
+  "never perform Git writes"
+  "Keep each comment to one to three sentences"
   "the standards you record"
 ];
+assert !(pkgs.lib.hasInfix "git push" prreview) && !(pkgs.lib.hasInfix "Step N/M" prreview);
+assert containsAll agentConfigs.version.content [
+  "  - gh__pr_review"
+  "Do not review pull requests"
+  "new `prreview` chat"
+];
+assert !(pkgs.lib.hasInfix "REQUEST_CHANGES" agentConfigs.version.content);
 assert containsAll reviewer [
   "`gh__repo_file` at the head SHA"
   "code search covers only the default branch"
@@ -845,7 +839,7 @@ assert containsAll emacsModule [
 ];
 assert containsAll (builtins.readFile ./skills/github/SKILL.md) [
   "Never add an on-behalf note, a `[!NOTE]` banner"
-  "reviews posted by the `watcher` or `version` agent"
+  "reviews posted by the `prreview` agent"
   "`APPROVE`, or `REQUEST_CHANGES`"
   "No thanks, greetings, apologies, praise, or sign-offs"
   "do not swear or insult"
@@ -1207,23 +1201,22 @@ pkgs.runCommand "eca-workflow-hooks-test"
     review_input() { jq -n --arg actor "$1" '{agent:$actor,tool_input:{repo:"acme/app",number:1}}'; }
     event_input() { jq -n --arg actor "$1" --arg event "$2" '{agent:$actor,tool_input:{repo:"acme/app",number:1,event:$event}}'; }
     review_hook() { ${prReviewApproval}/bin/eca-pr-review-approval; }
-    test "$(review_input watcher | review_hook | jq -r .approval)" = allow
-    test "$(event_input watcher COMMENT | review_hook | jq -r .approval)" = allow
-    test -z "$(event_input watcher APPROVE | review_hook)"
-    test -z "$(event_input watcher REQUEST_CHANGES | review_hook)"
-    test "$(review_input version | review_hook | jq -r .approval)" = allow
-    test "$(event_input version APPROVE | review_hook | jq -r .approval)" = allow
-    test "$(event_input version REQUEST_CHANGES | review_hook | jq -r .approval)" = allow
-    test -z "$(review_input prreview | review_hook)"
+    test -z "$(review_input watcher | review_hook)"
+    test -z "$(event_input watcher COMMENT | review_hook)"
+    test "$(review_input prreview | review_hook | jq -r .approval)" = allow
+    test "$(event_input prreview APPROVE | review_hook | jq -r .approval)" = allow
+    test "$(event_input prreview REQUEST_CHANGES | review_hook | jq -r .approval)" = allow
+    test -z "$(review_input version | review_hook)"
     test -z "$(review_input lead | review_hook)"
     test -z "$(event_input reviewer APPROVE | review_hook)"
 
     standards_input() { jq -n --arg actor "$1" --arg path "$2" '{agent:$actor,tool_input:{path:$path}}'; }
     standards_hook() { ${standardsApproval}/bin/eca-review-standards-approval; }
-    test "$(standards_input version '/srv/flake/review standards.md' | standards_hook | jq -r .approval)" = allow
-    test -z "$(standards_input version /srv/flake/other.md | standards_hook)"
-    test -z "$(standards_input version '/srv/flake/review standards.md.bak' | standards_hook)"
+    test "$(standards_input prreview '/srv/flake/review standards.md' | standards_hook | jq -r .approval)" = allow
+    test -z "$(standards_input prreview /srv/flake/other.md | standards_hook)"
+    test -z "$(standards_input prreview '/srv/flake/review standards.md.bak' | standards_hook)"
     test -z "$(standards_input lead '/srv/flake/review standards.md' | standards_hook)"
+    test -z "$(standards_input version '/srv/flake/review standards.md' | standards_hook)"
 
     root="''${XDG_RUNTIME_DIR:-/tmp}/eca-lead-workflow-$UID"
     session="workflow-test-$$"; chat="chat"; state="$root/$session/$chat"

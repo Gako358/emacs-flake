@@ -7,6 +7,7 @@ spawnableBy:
   - designer
   - version
   - prreview
+  - watcher
 model: github-copilot/gemini-4-neon
 ---
 

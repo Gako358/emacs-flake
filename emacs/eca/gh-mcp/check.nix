@@ -1,4 +1,4 @@
-{ runCommand, writeText, writeTextFile, python3Packages, gh-mcp, gh, gh-stack, git, cacert }:
+{ runCommand, writeText, writeTextFile, python3Packages, gh-mcp, gh, gh-stack, git, cacert, gojq }:
 let
   python = python3Packages.python.withPackages (ps: [ ps.mcp ]);
   fakeGhText = ''
@@ -62,7 +62,9 @@ let
     import asyncio
     import json
     import os
+    import re
     import stat
+    import subprocess
     import sys
     import tempfile
     import unittest
@@ -216,6 +218,37 @@ let
             self.assertIsNone(source["data"])
             self.assertIn("object Main", source["stdout"]["text"])
             self.assertEqual(self.records()[-1]["argv"], ["api", "repos/acme/app/contents/src/My%20File%231%3F.scala?ref=" + "a" * 40, "--header=Accept: application/vnd.github.raw+json"])
+
+        async def test_pr_inbox_searches_only_configured_owners(self):
+            result = await self.app.execute("pr_inbox", {})
+            self.assertEqual(result["status"], "ok")
+            argv = self.records()[-1]["argv"]
+            self.assertEqual(argv[:2] + argv[3:], ["api", "graphql", "--jq=" + server.PR_INBOX_JQ])
+            self.assertEqual(re.findall(r'(\w+):search\(type:ISSUE,first:50,query:"([^"]*)"\)', argv[2]), [
+                ("requested0", "is:pr is:open archived:false review-requested:@me user:acme"),
+                ("assigned0", "is:pr is:open archived:false assignee:@me user:acme"),
+                ("requested1", "is:pr is:open archived:false review-requested:@me user:team-x"),
+                ("assigned1", "is:pr is:open archived:false assignee:@me user:team-x"),
+            ])
+            self.assertEqual(argv[2].count("{"), argv[2].count("}"))
+
+        def test_pr_inbox_jq_merges_reasons_and_flags_truncation(self):
+            def pull(number, **extra):
+                return {"number": number, "url": f"https://github.com/acme/app/pull/{number}", "author": {"login": "bob"}, "repository": {"nameWithOwner": "acme/app"}, "labels": {"nodes": [{"name": "bug"}]}, "commits": {"nodes": [{"commit": {"committedDate": "2026-01-02T00:00:00Z", "statusCheckRollup": {"state": "SUCCESS"}}}]}, **extra}
+
+            def inbox(**searches):
+                response = {"data": {"viewer": {"login": "me"}, **searches}}
+                return json.loads(subprocess.run(["${gojq}/bin/gojq", server.PR_INBOX_JQ], input=json.dumps(response), capture_output=True, text=True, check=True).stdout)
+
+            bare = pull(2, author=None, labels={"nodes": []}, commits={"nodes": [{"commit": {"committedDate": "2026-01-02T00:00:00Z", "statusCheckRollup": None}}]})
+            merged = inbox(requested0={"issueCount": 1, "nodes": [pull(1)]}, assigned0={"issueCount": 2, "nodes": [pull(1), bare]})
+            self.assertEqual((merged["viewer"], merged["truncated"]), ("me", False))
+            self.assertEqual(merged["pulls"], [
+                {"number": 1, "url": "https://github.com/acme/app/pull/1", "author": "bob", "repository": "acme/app", "labels": ["bug"], "reasons": ["assigned", "review_requested"], "lastCommitAt": "2026-01-02T00:00:00Z", "ciState": "SUCCESS"},
+                {"number": 2, "url": "https://github.com/acme/app/pull/2", "author": None, "repository": "acme/app", "labels": [], "reasons": ["assigned"], "lastCommitAt": "2026-01-02T00:00:00Z", "ciState": None},
+            ])
+            self.assertTrue(inbox(requested0={"issueCount": 51, "nodes": [pull(1)]})["truncated"])
+            self.assertEqual(inbox(requested0={"issueCount": 0, "nodes": []}), {"viewer": "me", "truncated": False, "pulls": []})
 
         async def test_job_log_returns_last_lines(self):
             self.config({"mode": "lines", "count": 1000})
@@ -404,6 +437,7 @@ let
                 ("pr_list", {"repo": "acme/app", "head": "--help"}, "invalid_arguments"),
                 ("pr_list", {"repo": "acme/app", "state": "draft"}, "invalid_arguments"),
                 ("pr_list", {"repo": "other/app"}, "unauthorized_owner"),
+                ("pr_inbox", {"owner": "acme"}, "invalid_arguments"),
                 ("pr_compare", {"repo": "acme/app", "base": "HEAD~1", "head": "abc1234"}, "invalid_arguments"),
                 ("pr_compare", {"repo": "other/app", "base": "abc1234", "head": "abc1234"}, "unauthorized_owner"),
                 ("pr_wait", {"repo": "acme/app", "number": 1, "sinceHead": "abc1234", "waitSeconds": 901}, "invalid_arguments"),
@@ -495,7 +529,7 @@ let
     import unittest
     from pathlib import Path
 
-    TOOLS = {"issue_list", "issue_view", "label_list", "milestone_list", "issue_type_list", "project_list", "project_view", "project_field_list", "project_item_list", "issue_create", "issue_edit", "issue_close", "issue_reopen", "issue_comment", "issue_comment_edit", "project_item_add", "project_item_edit", "pr_list", "pr_view", "pr_diff", "pr_compare", "pr_checks", "pr_threads", "run_view", "job_log", "pr_wait", "pr_review", "pr_create", "stack_link", "repo_tree", "repo_file", "code_search", "branch_rules", "pr_template"}
+    TOOLS = {"issue_list", "issue_view", "label_list", "milestone_list", "issue_type_list", "project_list", "project_view", "project_field_list", "project_item_list", "issue_create", "issue_edit", "issue_close", "issue_reopen", "issue_comment", "issue_comment_edit", "project_item_add", "project_item_edit", "pr_list", "pr_inbox", "pr_view", "pr_diff", "pr_compare", "pr_checks", "pr_threads", "run_view", "job_log", "pr_wait", "pr_review", "pr_create", "stack_link", "repo_tree", "repo_file", "code_search", "branch_rules", "pr_template"}
 
 
     class ProtocolTests(unittest.IsolatedAsyncioTestCase):

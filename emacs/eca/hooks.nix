@@ -36,18 +36,13 @@ let
   prReviewApproval = mkHook "eca-pr-review-approval" ''
     input=$(cat)
     actor=$(jq -r '.agent // ""' <<< "$input")
-    event=$(jq -r '.tool_input.event // "COMMENT"' <<< "$input")
-    case "$actor" in
-      version) ;;
-      watcher) [ "$event" = COMMENT ] || exit 0 ;;
-      *) exit 0 ;;
-    esac
+    [ "$actor" = prreview ] || exit 0
     jq -n '{approval:"allow"}'
   '';
   reviewStandardsApproval = file: mkHook "eca-review-standards-approval" ''
     input=$(cat)
     actor=$(jq -r '.agent // ""' <<< "$input")
-    [ "$actor" = version ] || exit 0
+    [ "$actor" = prreview ] || exit 0
     path=$(jq -r '.tool_input.path // ""' <<< "$input")
     [ "$path" = ${pkgs.lib.escapeShellArg file} ] || exit 0
     jq -n '{approval:"allow"}'
